@@ -1,0 +1,27 @@
+[project]
+name = "keychain-generator"
+version = "0.1.0"
+description = "Keychain Generator — turn an image into a 3D-printable keychain 3MF"
+readme = "README.md"
+authors = [
+    { email = "benjamin.tay85@gmail.com" }
+]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mapbox-earcut>=2.1.0",
+    "onnxruntime-directml>=1.24.4",
+    "opencv-python>=5.1.0.95",
+    "pyside6>=6.12.0",
+    "rembg>=2.0.88",
+    "scikit-image>=0.26.0",
+    "scikit-learn>=1.9.1",
+    "shapely>=2.2.0",
+    "trimesh>=5.2.2",
+]
+
+[project.scripts]
+keychain-generator = "keychain_generator.app:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"

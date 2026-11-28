@@ -1,0 +1,27 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Run artifacts (see AGENTS.md directory layout)
+logs/
+output/
+
+# Reference templates: only the default template project is tracked
+ref/*
+!ref/Snapmaker U1.3mf
+
+# Sample inputs and debug scripts (scratch, see AGENTS.md directory layout)
+test/
+
+# Local GUI launcher
+run_gui.bat
+
+# Built executables + distribution folder (see bin/)
+bin/

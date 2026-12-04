@@ -139,3 +139,10 @@ default template is tracked), so they are never pushed.
   - `paths.py`, `log.py`: file locations and logging
 - `ref/`: Orca template projects (see above)
 - `media/`: screenshots used in this README
+
+## Credits
+
+This project was developed with the help of these large language models:
+
+- **Claude** (Anthropic)
+- **Qwen 3.8 flash** (Qwen)

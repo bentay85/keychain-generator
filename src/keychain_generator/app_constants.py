@@ -28,7 +28,7 @@ DEFAULT_DETECT_COLORS = DEFAULT_NOZZLES  # colours to autodetect = toolheads
 DEFAULT_NOZZLE_MM = 0.40  # nozzle diameter
 DEFAULT_HEIGHT_MM = 50.0  # keychain height (width auto from aspect)
 DEFAULT_THICKNESS_MM = 1.0  # colour layer thickness (sits on the backing)
-DEFAULT_PIECE_TOLERANCE_MM = 0.1  # clearance per side for pieces on extra beds
+DEFAULT_PIECE_TOLERANCE_MM = 0.05  # clearance per side for pieces on extra beds
 RING_OD_WIDTH_DIVISOR = 4.0  # default ring OD = keychain width / this
 RING_WALL_MM = 2.0  # default ring band per side: ID = OD - 2 * wall
 DEFAULT_BACKING_MM = 3.0

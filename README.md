@@ -94,7 +94,7 @@ stopped with **Cancel** next to the progress bar.
 - **Colour layer thickness**: the coloured part, 1 mm by default.
 - **Tolerance for pieces on extra beds**: a colour that does not fit on the
   main bed is printed as its own piece. That piece is shrunk by this amount
-  on each side (0.1 mm by default), so it fits its cut-out with clearance.
+  on each side (0.05 mm by default), so it fits its cut-out with clearance.
   Set it to 0 for the exact size.
 - **Include backing**: a single-colour base under the colour layer, 3 mm by
   default. Pick its colour from the **Backing colour** list, which holds the

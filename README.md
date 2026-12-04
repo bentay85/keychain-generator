@@ -145,4 +145,4 @@ default template is tracked), so they are never pushed.
 This project was developed with the help of these large language models:
 
 - **Claude** (Anthropic)
-- **Qwen 3.8 flash** (Qwen)
+- **Qwen 3.8 Flash Next** (Qwen)

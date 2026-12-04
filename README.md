@@ -1,92 +1,129 @@
 # Keychain Generator
 
 Turn an image (photo, anime art, logo...) into a **multi-colour,
-3D-printable keychain project** for the Snapmaker U1 — a ready-to-slice
+3D-printable keychain project** for the Snapmaker U1: a ready-to-slice
 Snapmaker Orca **3MF** with the artwork extruded per colour, an optional
 solid backing slab, and an optional key ring.
 
-## What the app does
+![Main window](media/01_image_loaded.png)
 
-A PySide6 desktop GUI walks you through three stages. Each stage unlocks
-when the one before it is done (the locked panel tells you what to finish),
-and its border turns green once it is complete. Undo/redo (Ctrl+Z / Ctrl+Y)
-locks and unlocks stages again as you step back and forth.
+## What you need
 
-**Printer** (always available) - the number of nozzles (toolheads) and the
-nozzle diameter. The diameter sets how much detail the image keeps: one
-pixel is a quarter of the nozzle width.
-
-1. **Prepare image** - load a `jpg`/`png`, remove the background with an
-   AI segmentation model (rembg: ISNet Anime / ISNet General / BiRefNet
-   General, GPU-accelerated via DirectML with CPU fallback) or with a
-   model-free corner **Flood Fill** (tolerance slider - great for
-   solid-colour backgrounds). Set the keychain height or width (the other
-   side follows the picture), then **Crop and Resize**: the subject is
-   cropped and scaled so every pixel matches the nozzle. A line under the
-   button tells you the detail in plain words.
-2. **Colours** - choose how many toolheads to use, then how many colours to
-   autodetect (K-means), or pick colours by clicking on the image. Adjust
-   the palette and press **Match Colours**, which maps every pixel to its
-   nearest palette colour. The palette may hold more colours than toolheads;
-   the least-used colours then print on extra beds.
-3. **Generate and save** - the keychain is a thin **colour layer** (1 mm by
-   default) sitting on a single-colour **backing** (3 mm, on by default,
-   in your most-used colour) - far fewer colour changes than printing the
-   whole thing in colour. Optionally add a **key ring** (drag it into
-   place), pick a template project (`ref/Snapmaker U1.3mf` by default), and
-   **Generate and Save 3MF**. The ring and backing can only use colours
-   that fit the toolheads on the main bed.
-
-**Show print preview** (stage 3) shows what will really print: details too
-thin for your nozzle are merged into their neighbouring colours, and the
-status bar says how many.
-
-Matching, generating and the preview run in the background; a **Cancel**
-button next to the progress bar stops them without changing anything.
-
-The export builds watertight geometry per colour - the colours that fit
-the toolheads print as one piece on the main bed, every extra colour
-becomes its own bed - and writes it as a Snapmaker Orca project by copying
-the template 3MF and rewriting only the geometry/settings entries (and the
-plate thumbnails, which show your keychain), so the file opens in the
-slicer with your template's printer, filament and speed settings intact.
-Preview the print in the slicer (there is no 3D viewer in the app).
-
-## Requirements
-
-- [uv](https://docs.astral.sh/uv/) (the project is managed with uv — do
-  not use bare `pip`/`venv`)
-- Python 3.12 (`uv` will fetch it via `.python-version` if needed)
-- Windows with a DirectX 12 GPU for accelerated background removal
-  (falls back to CPU automatically when none is found)
+- [uv](https://github.com/astral-sh/uv): install it first, following the
+  instructions on that page. The project is managed with uv; do not use
+  bare `pip` or `venv`.
+- Python 3.12 (`uv` fetches it automatically if needed)
+- Windows. A DirectX 12 GPU speeds up background removal; without one it
+  falls back to the CPU.
 
 ## Setup
 
-```
+```powershell
 git clone https://github.com/bentay85/keychain-generator.git
 cd keychain-generator
 uv sync
 ```
 
-The default template project `ref/Snapmaker U1.3mf` ships with the repo.
-To use one of your own Orca projects as a template, drop its `.3mf` into
-`ref/` — it appears in the **Template project** dropdown.
-
 ## Run
 
+```powershell
+uv run keychain-generator
 ```
-uv run keychain-generator            # GUI, logging off
-uv run keychain-generator --log      # GUI with DEBUG logs to logs/run_<timestamp>.log
-```
 
-The first run of a segmentation model downloads it automatically.
+The first time you use an AI background-removal model, it is downloaded
+automatically. Flood Fill needs no download.
 
-## Repo layout
+## Using the app
 
-- `src/keychain_generator/` — source (`app.py` GUI, `imaging.py` image
-  helpers, `workers.py` background threads, `export3mf.py` geometry + 3MF
-  writer, `log.py`)
-- `tests/` — `uv run pytest`
-- `ref/` — Orca template projects (only `Snapmaker U1.3mf` is tracked)
-- `output/` — generated 3MF files
-- `logs/` — run logs (only written with `--log`)
+The window has three columns. The **Printer** settings sit at the top left,
+the image preview is in the middle, and the three **stages** run down the
+left and right. Each stage unlocks when the one before it is done (a note
+tells you what is missing), and its border turns green when complete.
+Undo and redo (Ctrl+Z / Ctrl+Y, or the Undo / Redo buttons) step back
+through your changes.
+
+### 1. Printer
+
+- **Number of nozzles**: how many toolheads the printer has (4 on the U1).
+- **Nozzle diameter**: 0.40 mm by default. It limits fine detail: features
+  thinner than the nozzle are merged into their neighbours in the print
+  preview.
+
+### 2. Stage 1: Prepare image
+
+1. Click **Load Image** and choose a `.jpg` or `.png`.
+   ![Image loaded](media/01_image_loaded.png)
+2. Pick a **Method** and click **Remove Background**:
+   - **ISNet Anime**, **ISNet General** or **BiRefNet General** are AI models
+     that find the subject in most photos and artwork. Use the **threshold**
+     slider to tighten or loosen the edge.
+   - **Flood Fill (no model)** is quick and works well on a solid-colour
+     background. Use the **tolerance** slider to set how close a colour must
+     be to the background to be removed.
+   ![Background removed](media/02_background_removed.png)
+3. Set the **Keychain height** (or width). The other side follows the
+   picture's proportions. Tick **auto** on a side to let it follow.
+4. Set the **Detail** (pixels per nozzle width). The default is 25. A higher
+   value keeps finer detail, but the image gets larger. The size is capped at
+   6 megapixels, and the line under the button shows the resulting pixels per
+   mm and size.
+5. Click **Crop and Resize**. The subject is cropped and scaled to the
+   keychain size and detail you chose.
+   ![Cropped and resized](media/03_crop_and_resize.png)
+
+### 3. Stage 2: Colours
+
+1. Set **Toolheads to use**. Colours beyond this number print on extra beds.
+2. Set **Number of colours to autodetect** and click **Detect Colours**
+   (K-means). Or click **Pick Colour on Image** and click the colours you
+   want. Remove a colour from the palette with the ✕ beside it.
+3. Click **Match Colours**. Every pixel is replaced with the nearest palette
+   colour.
+   ![Colours matched](media/04_colours_matched.png)
+
+Background tasks such as Detect, Match, Generate and the preview can be
+stopped with **Cancel** next to the progress bar.
+
+### 4. Stage 3: Generate and save
+
+- **Colour layer thickness**: the coloured part, 1 mm by default.
+- **Include backing**: a single-colour base under the colour layer, 3 mm by
+  default. It uses one of your palette colours, which means fewer colour
+  changes on the printer.
+- **Include key ring**: adds a ring. Use **Reposition Key Ring**, then drag
+  the ring into place on the preview.
+- **Show print preview**: shows what will print. Details too thin for the
+  nozzle are merged, and the status bar says how many.
+- **Template project**: the Orca project whose printer, filament and speed
+  settings the file uses (see below).
+- **Generate and Save 3MF**: choose where to save the file. Open it in
+  Snapmaker Orca to slice and print.
+
+The ring and backing can only use colours that fit on the main bed.
+
+## Your own printer template
+
+The 3MF is built from a template project so your printer and filament
+settings carry over. The repository ships with `ref/Snapmaker U1.3mf`. To
+use a template from your own printer:
+
+1. In Snapmaker Orca, set up a project for your printer and filament, and
+   save it as a `.3mf`.
+2. Copy that file into the `ref` folder of your clone.
+3. Restart the app. The file now appears in the **Template project** dropdown.
+
+Files you put in `ref/` stay on your machine. Git ignores them (only the
+default template is tracked), so they are never pushed.
+
+## Repository layout
+
+- `src/keychain_generator/`: source code
+  - `app.py`: main window; the window's parts are in `app_*.py`
+    (`app_layout`, `app_image`, `app_printer`, `app_palette`, `app_export`,
+    `app_preview`, `app_constants`)
+  - `imaging.py`: image helpers (cropping, resizing, colour detection)
+  - `export3mf.py`: 3MF export, built from the `export_*.py` modules
+  - `workers.py`: background threads (background removal, tasks)
+  - `paths.py`, `log.py`: file locations and logging
+- `ref/`: Orca template projects (see above)
+- `media/`: screenshots used in this README

@@ -42,3 +42,9 @@ bin/
 /*.webp
 /*.tif
 /*.tiff
+
+# Local build script (not part of the published repo)
+build.ps1
+
+# Test suite (local only, not published)
+tests/

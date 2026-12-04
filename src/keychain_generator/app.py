@@ -9,14 +9,12 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
-from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, Slot
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -50,15 +48,29 @@ from PySide6.QtWidgets import (
 )
 
 from . import export3mf
+from .imaging import (
+    DEFAULT_PX_PER_NOZZLE,
+    DEFAULT_THRESHOLD,
+    MAX_RESIZE_MEGAPIXELS,
+    State,
+    _describe,
+    apply_threshold,
+    crop_and_resize,
+    detect_colors,
+    flood_fill_mask,
+    labels_to_qimage,
+    match_colors_image,
+    qimage_to_grayscale,
+    qimage_to_pil,
+    resize_target,
+    subject_box,
+)
 from .log import LOG_DIR, setup_logging
+from .paths import APP_DIR, template_files
+from .workers import FloodFillWorker, RembgWorker, TaskWorker
 
 logger = logging.getLogger("keychain_generator.app")
 
-if getattr(sys, "frozen", False):
-    # PyInstaller exe: ref/, logs/ and output/ sit next to the executable
-    PROJECT_ROOT = Path(sys.executable).resolve().parent
-else:
-    PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TEMPLATE = "Snapmaker U1.3mf"
 
 # Background-removal models for the dropdown: display name -> rembg model name
@@ -73,16 +85,14 @@ DEFAULT_MODEL = "isnet-anime"
 FLOOD_METHOD = "flood-fill"
 FLOOD_LABEL = "Flood Fill (no model)"
 DEFAULT_TOLERANCE = 15  # flood-fill tolerance slider (0-100 scale)
-DEFAULT_THRESHOLD = 0.5  # mask confidence 0.0-1.0 used to binarize the mask
-DEFAULT_DETECT_COLORS = 4  # k for K-means color detection
-DEFAULT_TOOLHEADS = 4  # printer toolheads (colours printable on one bed)
-DEFAULT_MEGAPIXELS = 1.0  # crop+resize target
+DEFAULT_NOZZLES = 4  # printer nozzles / toolheads (Snapmaker U1)
+DEFAULT_DETECT_COLORS = DEFAULT_NOZZLES  # colours to autodetect = toolheads
+DEFAULT_NOZZLE_MM = 0.40  # nozzle diameter
 DEFAULT_HEIGHT_MM = 50.0  # keychain height (width auto from aspect)
-DEFAULT_THICKNESS_MM = 5.0  # keychain artwork thickness
+DEFAULT_THICKNESS_MM = 1.0  # colour layer thickness (sits on the backing)
 RING_OD_WIDTH_DIVISOR = 4.0  # default ring OD = keychain width / this
 RING_WALL_MM = 2.0  # default ring band per side: ID = OD - 2 * wall
 DEFAULT_BACKING_MM = 3.0
-MAX_DETECT_SAMPLES = 20_000  # pixel subsample cap for K-means (low-RAM box)
 MAX_HISTORY = 10  # keep the last 10 actions for undo
 
 # Workflow-stage group borders: grey while incomplete, green once the
@@ -102,411 +112,6 @@ STAGE_DONE_STYLE = (
 STAGE_COLUMN_WIDTH = 300  # control columns are fixed-width and scrollable
 
 
-def qimage_to_pil(img: QImage) -> Image.Image:
-    """Convert a QImage to a PIL RGBA image."""
-    img = img.convertToFormat(QImage.Format.Format_RGBA8888)
-    stride = img.bytesPerLine() // 4
-    buf = np.frombuffer(img.constBits(), dtype=np.uint8)
-    arr = buf.reshape(img.height(), stride, 4)[:, : img.width(), :].copy()
-    return Image.fromarray(arr, "RGBA")
-
-
-def qimage_to_grayscale(img: QImage) -> np.ndarray:
-    """Convert a QImage to a 2D uint8 numpy array (0-255)."""
-    img = img.convertToFormat(QImage.Format.Format_Grayscale8)
-    stride = img.bytesPerLine()
-    buf = np.frombuffer(img.constBits(), dtype=np.uint8)
-    return buf.reshape(img.height(), stride)[:, : img.width()].copy()
-
-
-def pil_to_qimage(img: Image.Image) -> QImage:
-    """Convert a PIL image to a QImage (RGBA)."""
-    img = img.convert("RGBA")
-    arr = np.asarray(img, dtype=np.uint8)
-    h, w, _ = arr.shape
-    qimg = QImage(arr.tobytes(), w, h, w * 4, QImage.Format.Format_RGBA8888)
-    return qimg.copy()
-
-
-def pil_mask_to_qimage(mask: Image.Image) -> QImage:
-    """Convert a PIL 'L' mask to a grayscale QImage."""
-    arr = np.asarray(mask.convert("L"), dtype=np.uint8)
-    h, w = arr.shape
-    qimg = QImage(arr.tobytes(), w, h, w, QImage.Format.Format_Grayscale8)
-    return qimg.copy()
-
-
-def apply_threshold(source: QImage, mask: QImage, threshold: float) -> QImage:
-    """Composite the source image with a hard-cut alpha from the raw mask.
-
-    Pixels whose mask confidence (0-255) is >= threshold * 255 become opaque,
-    everything else becomes fully transparent.
-    """
-    # np.array (not np.asarray): PIL buffers are read-only views, and we
-    # overwrite the alpha channel below.
-    arr = np.array(qimage_to_pil(source))
-    conf = qimage_to_grayscale(mask)
-    if conf.shape != arr.shape[:2]:
-        logger.warning(
-            "threshold: mask %s does not match source %s, resizing",
-            conf.shape,
-            arr.shape[:2],
-        )
-        resized = Image.fromarray(conf, "L").resize(
-            (arr.shape[1], arr.shape[0]), Image.Resampling.LANCZOS
-        )
-        conf = np.asarray(resized, dtype=np.uint8)
-    alpha = np.where(conf >= threshold * 255.0, 255, 0).astype(np.uint8)
-    arr[..., 3] = alpha
-    return pil_to_qimage(Image.fromarray(arr, "RGBA"))
-
-
-def flood_fill_mask(source: QImage, tolerance: int) -> QImage:
-    """Model-free background mask by flood fill from the four corners.
-
-    The four corner pixels' colours seed the fill: a pixel counts as
-    candidate background when its Euclidean RGB distance to the nearest
-    corner colour is within the tolerance (slider 0-100 -> 0-100 % of the
-    RGB cube diagonal). Background = candidate pixels connected to any
-    corner (8-connectivity); a subject that touches a corner is untouched
-    because its colour is far from the corner colour. Returns a binary
-    grayscale mask: 255 keep, 0 remove.
-    """
-    from skimage.measure import label
-
-    arr = np.asarray(qimage_to_pil(source))[:, :, :3].astype(np.int32)
-    h, w = arr.shape[:2]
-    limit_sq = (tolerance / 100.0) ** 2 * (3.0 * 255.0 * 255.0)
-    d2 = None
-    for c in (arr[0, 0], arr[0, w - 1], arr[h - 1, 0], arr[h - 1, w - 1]):
-        diff = arr - c
-        dc = (
-            diff[..., 0] * diff[..., 0]
-            + diff[..., 1] * diff[..., 1]
-            + diff[..., 2] * diff[..., 2]
-        )
-        d2 = dc if d2 is None else np.minimum(d2, dc)
-    lab = label(d2 <= limit_sq, connectivity=2)  # 8-connectivity
-    corner_ids = {
-        int(lab[0, 0]),
-        int(lab[0, w - 1]),
-        int(lab[h - 1, 0]),
-        int(lab[h - 1, w - 1]),
-    } - {0}
-    if corner_ids:
-        background = np.isin(lab, list(corner_ids))
-        conf = np.where(background, 0, 255).astype(np.uint8)
-    else:
-        logger.debug("flood_fill: no corner within tolerance %d", tolerance)
-        conf = np.full((h, w), 255, dtype=np.uint8)
-    qimg = QImage(conf.tobytes(), w, h, w, QImage.Format.Format_Grayscale8)
-    return qimg.copy()
-
-
-def crop_and_resize(state: State, megapixels: float) -> tuple[State, tuple[int, int, int, int], tuple[int, int]]:
-    """Crop the state to its subject's bounding box, then resize to megapixels.
-
-    Before background removal (no mask on the state) the crop box is the
-    bounding box of the image's own opaque pixels — the transparency a PNG
-    may already carry; a fully opaque image crops to the full frame. After
-    background removal the crop box is the bounding box of the mask pixels
-    at the state's current confidence threshold, and cropping/resizing are
-    applied to the displayed image, the pre-removal source and the raw mask
-    alike, so the new state stays threshold-editable.
-
-    Returns (new_state, crop_box, new_size) with crop_box = (x, y, w, h).
-    Raises ValueError if there are no opaque pixels to crop to.
-    """
-    if state.mask is not None:
-        conf = qimage_to_grayscale(state.mask)
-        fg = conf >= (state.threshold or DEFAULT_THRESHOLD) * 255.0
-    else:
-        conf = None
-        fg = np.asarray(qimage_to_pil(state.image))[..., 3] > 0
-    ys, xs = np.nonzero(fg)
-    if ys.size == 0:
-        raise ValueError("image has no opaque pixels to crop to")
-    x0, x1 = int(xs.min()), int(xs.max())
-    y0, y1 = int(ys.min()), int(ys.max())
-    box = (x0, y0, x1 - x0 + 1, y1 - y0 + 1)  # (x, y, w, h) for reporting
-    bbox = (x0, y0, x1 + 1, y1 + 1)  # (left, upper, right, lower) for PIL
-
-    img_pil = qimage_to_pil(state.image).crop(bbox)
-    src_pil = qimage_to_pil(state.source).crop(bbox) if state.source is not None else None
-    mask_pil = Image.fromarray(conf, "L").crop(bbox) if conf is not None else None
-    # The image's own alpha, kept before the RGB conversion (used pre-rembg).
-    alpha_pil = img_pil.getchannel("A")
-
-    # Aspect-preserving resize so the cropped area ends up at the target size
-    w, h = img_pil.size
-    target_px = megapixels * 1_000_000
-    scale = (target_px / (w * h)) ** 0.5
-    new_w = max(1, round(w * scale))
-    new_h = max(1, round(h * scale))
-    new_size = (new_w, new_h)
-
-    if mask_pil is not None:
-        mask_pil = mask_pil.resize(new_size, Image.Resampling.LANCZOS)
-    if src_pil is not None:
-        src_pil = src_pil.resize(new_size, Image.Resampling.LANCZOS)
-    # Resize only the RGB of the displayed image; alpha is handled separately.
-    img_pil = img_pil.convert("RGB").resize(new_size, Image.Resampling.LANCZOS)
-
-    arr = np.asarray(img_pil)
-    if mask_pil is not None:
-        # Re-cut from the resized raw mask at the state's threshold so the
-        # new state stays consistent with the threshold slider.
-        alpha = np.where(
-            np.asarray(mask_pil, dtype=np.uint8) >= (state.threshold or DEFAULT_THRESHOLD) * 255.0,
-            255,
-            0,
-        ).astype(np.uint8)
-    else:
-        # Pre-rembg: keep the image's own transparency (a PNG may carry it).
-        alpha = np.asarray(
-            alpha_pil.resize(new_size, Image.Resampling.LANCZOS), dtype=np.uint8
-        )
-    rgba = np.dstack([arr, alpha])
-
-    new_state = State(
-        image=pil_to_qimage(Image.fromarray(rgba, "RGBA")),
-        source=pil_to_qimage(src_pil) if src_pil is not None else None,
-        mask=pil_mask_to_qimage(mask_pil) if mask_pil is not None else None,
-        threshold=state.threshold,
-        method=state.method,
-        tolerance=state.tolerance,
-        cropped=True,
-        matched=state.matched,
-    )
-    return new_state, box, new_size
-
-
-def detect_colors(image: QImage, k: int) -> list[tuple[int, int, int]]:
-    """Detect the k dominant colors of an image with K-means.
-
-    Pixels are clustered in Lab color space using scikit-learn's KMeans with
-    k-means++ init (project convention: never hand-roll k-means). Only
-    opaque pixels are considered; the pixel set is subsampled to keep memory
-    small. Returns RGB triples ordered by cluster size (dominant first).
-
-    Raises ValueError if the image has no opaque pixels.
-    """
-    from sklearn.cluster import KMeans
-    from skimage.color import lab2rgb, rgb2lab
-
-    arr = np.asarray(qimage_to_pil(image))
-    opaque = arr[..., 3] > 0
-    pixels = arr[..., :3][opaque].astype(np.float64) / 255.0
-    if pixels.shape[0] == 0:
-        raise ValueError("image has no opaque pixels")
-
-    unique = np.unique(pixels.reshape(-1, 3), axis=0)
-    k = min(k, unique.shape[0])
-
-    t0 = time.perf_counter()
-    if pixels.shape[0] > MAX_DETECT_SAMPLES:
-        rng = np.random.default_rng(0)
-        pixels = pixels[rng.choice(pixels.shape[0], MAX_DETECT_SAMPLES, replace=False)]
-        logger.debug("kmeans: subsampled to %d pixels", pixels.shape[0])
-
-    lab = rgb2lab(pixels.reshape(1, -1, 3)).reshape(-1, 3)
-    model = KMeans(n_clusters=k, init="k-means++", n_init=3, random_state=0)
-    model.fit(lab)
-    logger.info(
-        "kmeans: k=%d on %d pixels in %.2fs", k, lab.shape[0], time.perf_counter() - t0
-    )
-
-    counts = np.bincount(model.labels_, minlength=k)
-    centers = model.cluster_centers_[np.argsort(-counts)]
-    rgb = np.clip(lab2rgb(centers.reshape(1, -1, 3))[0], 0.0, 1.0)
-    return [
-        (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
-        for r, g, b in rgb
-    ]
-
-
-def match_colors_image(
-    image: QImage,
-    palette: list[tuple[int, int, int]],
-    progress_cb=None,
-) -> QImage:
-    """Replace every opaque pixel's color with the nearest palette color.
-
-    Nearest-neighbor in RGB Euclidean distance, processed in chunks so peak
-    memory stays small; progress_cb(done, total) is called per chunk.
-    Transparent pixels are left untouched.
-
-    Raises ValueError if the image has no opaque pixels.
-    """
-    arr = np.array(qimage_to_pil(image))  # writable copy
-    flat = arr.reshape(-1, 4)
-    opaque = np.nonzero(flat[:, 3] > 0)[0]
-    if opaque.size == 0:
-        raise ValueError("image has no opaque pixels")
-
-    pal_i = np.clip(np.array(palette, dtype=np.int32), 0, 255).astype(np.uint8)
-    pal_f = pal_i.astype(np.float64)
-    pal_sq = (pal_f * pal_f).sum(axis=1)
-
-    chunk = 65_536
-    for start in range(0, opaque.size, chunk):
-        sel = opaque[start : start + chunk]
-        px = flat[sel, :3].astype(np.float64)
-        # argmin of ||px - pal||^2; the ||px||^2 term is constant per row
-        dist = pal_sq[None, :] - 2.0 * (px @ pal_f.T)
-        flat[sel, :3] = pal_i[np.argmin(dist, axis=1)]
-        if progress_cb is not None:
-            progress_cb(start + sel.size, opaque.size)
-    return pil_to_qimage(Image.fromarray(arr, "RGBA"))
-
-
-def _describe(img: QImage) -> str:
-    return f"{img.width()}x{img.height()} depth={img.depth()}"
-
-
-@dataclass
-class State:
-    """One undoable image state.
-
-    States created by background removal also carry the pre-removal source
-    image, the raw (unthresholded) mask and the threshold used, so the
-    threshold slider can re-derive the cutout without re-running inference.
-    method records which background-removal method produced the mask
-    (a rembg model name or FLOOD_METHOD); flood-fill states carry the
-    tolerance instead of a threshold and are re-runnable live from the
-    source image.
-
-    cropped / matched record that the state was produced by Crop and
-    Resize / Match Colours — they drive the workflow-stage completion
-    borders and stay correct across undo/redo (§2).
-    """
-
-    image: QImage
-    source: QImage | None = None
-    mask: QImage | None = None
-    threshold: float | None = None
-    method: str | None = None
-    tolerance: int | None = None
-    cropped: bool = False
-    matched: bool = False
-
-
-class RembgWorker(QThread):
-    """Runs the rembg segmentation session off the UI thread.
-
-    Emits the raw confidence mask; thresholding and compositing happen on
-    the UI thread so the slider can update the preview without inference.
-    The session used is exposed via .session for reuse by the next run.
-    """
-
-    finished_ok = Signal(QImage)  # grayscale confidence mask
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        image: QImage,
-        model_name: str,
-        session=None,
-        parent: QWidget | None = None,
-    ):
-        super().__init__(parent)
-        self._image = image
-        self.model_name = model_name
-        # Reused session from a previous run (same model), or None to create one
-        self.session = session
-
-    def run(self) -> None:  # pragma: no cover - runs on worker thread
-        try:
-            logger.debug("worker: input image %s", _describe(self._image))
-            t0 = time.perf_counter()
-
-            if self.session is None:
-                from rembg import new_session
-
-                logger.info("rembg: creating session model=%s", self.model_name)
-                # DirectML runs on any DirectX-12 GPU (NVIDIA / AMD / Intel);
-                # when no suitable GPU is present onnxruntime falls back to
-                # the CPU provider (rembg warns when that happens).
-                self.session = new_session(
-                    self.model_name,
-                    providers=["DmlExecutionProvider", "CPUExecutionProvider"],
-                )
-                inner = getattr(self.session, "inner_session", None)
-                if inner is not None:
-                    logger.info(
-                        "rembg: session providers = %s", inner.get_providers()
-                    )
-                logger.debug(
-                    "rembg: session ready in %.2fs", time.perf_counter() - t0
-                )
-            else:
-                logger.info(
-                    "rembg: reusing cached session model=%s", self.model_name
-                )
-
-            t1 = time.perf_counter()
-            masks = self.session.predict(qimage_to_pil(self._image))
-            if len(masks) > 1:
-                logger.warning(
-                    "rembg: session returned %d masks, using the first",
-                    len(masks),
-                )
-            mask = masks[0]
-            conf = np.asarray(mask, dtype=np.uint8)
-            logger.info(
-                "rembg: inference done in %.2fs, mask size=%s, min=%d max=%d mean=%.1f",
-                time.perf_counter() - t1,
-                mask.size,
-                conf.min(),
-                conf.max(),
-                conf.mean(),
-            )
-
-            self.finished_ok.emit(pil_mask_to_qimage(mask))
-        except Exception:
-            logger.exception("rembg: worker failed")
-            self.failed.emit(traceback.format_exc())
-
-
-class FloodFillWorker(QThread):
-    """Runs the model-free corner flood fill off the UI thread.
-
-    Emits the binary mask (255 keep / 0 remove); like the rembg worker the
-    compositing happens on the UI thread so the tolerance slider can
-    re-run the fill live without a worker per drag tick.
-    """
-
-    finished_ok = Signal(QImage)  # binary grayscale mask
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        image: QImage,
-        tolerance: int,
-        parent: QWidget | None = None,
-    ):
-        super().__init__(parent)
-        self._image = image
-        self.tolerance = tolerance
-
-    def run(self) -> None:  # pragma: no cover - runs on worker thread
-        try:
-            logger.debug("worker: input image %s", _describe(self._image))
-            t0 = time.perf_counter()
-            mask = flood_fill_mask(self._image, self.tolerance)
-            conf = qimage_to_grayscale(mask)
-            logger.info(
-                "flood_fill: done in %.2fs, tolerance %d, kept %.1f%% of pixels",
-                time.perf_counter() - t0,
-                self.tolerance,
-                100.0 * float(np.mean(conf > 0)),
-            )
-            self.finished_ok.emit(mask)
-        except Exception:
-            logger.exception("flood_fill: worker failed")
-            self.failed.emit(traceback.format_exc())
-
-
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -515,17 +120,30 @@ class MainWindow(QMainWindow):
 
         self._history: list[State] = []  # image states, newest last
         self._pos: int = -1  # index of the currently shown state
-        self._worker: RembgWorker | FloodFillWorker | None = None
+        # the one running background worker (rembg, flood fill or a TaskWorker)
+        self._worker: RembgWorker | FloodFillWorker | TaskWorker | None = None
         # Cached rembg session, kept only while the model selection is unchanged
         self._session = None
         self._session_model: str | None = None
         self._syncing_slider = False  # guard: programmatic slider updates
         self._syncing_tolerance = False  # guard: programmatic tolerance updates
-        # Color palette (RGB triples) for printer colors; app-level, not part
-        # of the undo history. The palette may hold more colours than the
-        # printer has toolheads (extra colours print on extra beds).
-        self._palette: list[tuple[int, int, int]] = []
-        self._processing = False  # busy flag for synchronous processing steps
+        # The colour palette lives in the undo history (State.palette) and is
+        # exposed through the `_palette` property. It may hold more colours
+        # than the toolheads to use (extra colours print on extra beds).
+        self._shown_palette: tuple | None = None  # palette the UI rows show
+        self._palette_remove_buttons: list = []
+        # Cell counts per palette colour from the last Match Colours run (the
+        # same label pipeline the export uses): decides which colours are on
+        # the main bed. Valid only for _counts_palette.
+        self._label_counts: list[int] | None = None
+        self._counts_palette: tuple = ()
+        self._backing_touched = False  # user picked the backing colour
+        # Detect count follows the toolheads until the user edits it
+        self._detect_user_edited = False
+        self._syncing_detect = False
+        # Print preview: label image shown instead of the matched image
+        self._preview_image: QImage | None = None
+        self._preview_stats: dict | None = None
         # Key ring position as fractions of the image bbox (0..1): default is
         # the middle of the top edge. Not part of the undo history.
         self._ring_pos: tuple[float, float] = (0.5, 0.0)
@@ -545,6 +163,9 @@ class MainWindow(QMainWindow):
         # Stage 3 (output settings) is complete after a successful export;
         # unlike stages 1-2 it is not tied to an image state (§2).
         self._stage3_done = False
+        # Loaded image (names the suggested 3MF) and the folder last saved to
+        self._image_path: str | None = None
+        self._save_dir: Path = APP_DIR
 
         self._build_ui()
         self._update_ui()
@@ -607,16 +228,46 @@ class MainWindow(QMainWindow):
         self.tolerance_label = QLabel()
         self._refresh_tolerance_label()
 
-        self.megapixels_spin = QDoubleSpinBox()
-        self.megapixels_spin.setRange(0.01, 100.0)
-        self.megapixels_spin.setSingleStep(0.1)
-        self.megapixels_spin.setDecimals(2)
-        self.megapixels_spin.setValue(DEFAULT_MEGAPIXELS)
-        self.megapixels_spin.setSuffix(" MP")
-        self.megapixels_spin.setEnabled(False)
+        # ---------- printer ----------
+        self.nozzle_count_spin = QSpinBox()
+        self.nozzle_count_spin.setRange(1, 16)
+        self.nozzle_count_spin.setValue(DEFAULT_NOZZLES)
+        self.nozzle_count_spin.setKeyboardTracking(False)
+        self.nozzle_count_spin.setToolTip("How many nozzles / toolheads the printer has")
+        self.nozzle_dia_spin = QDoubleSpinBox()
+        self.nozzle_dia_spin.setRange(0.1, 2.0)
+        self.nozzle_dia_spin.setSingleStep(0.05)
+        self.nozzle_dia_spin.setDecimals(2)
+        self.nozzle_dia_spin.setValue(DEFAULT_NOZZLE_MM)
+        self.nozzle_dia_spin.setKeyboardTracking(False)
+        self.nozzle_dia_spin.setToolTip(
+            "Sets the nozzle width used for the image detail (see Detail) and "
+            "the print preview: details thinner than the nozzle can print are "
+            "merged away"
+        )
+
+        # Detail: image pixels per nozzle width used by Crop and Resize
+        self.detail_spin = QSpinBox()
+        self.detail_spin.setRange(1, 100)
+        self.detail_spin.setValue(DEFAULT_PX_PER_NOZZLE)
+        self.detail_spin.setKeyboardTracking(False)
+        self.detail_spin.setToolTip(
+            "Image pixels per nozzle width used by Crop and Resize. Higher "
+            "gives finer detail (larger image); the size is capped at "
+            f"{MAX_RESIZE_MEGAPIXELS:g} megapixels"
+        )
+        self.detail_spin.valueChanged.connect(self._on_detail_inputs_changed)
+
+        self.detail_label = QLabel()
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setStyleSheet("color: #888;")
 
         self.crop_resize_button = QPushButton("Crop and Resize")
-        self.crop_resize_button.clicked.connect(self.crop_and_resize_to_megapixels)
+        self.crop_resize_button.setToolTip(
+            "Crop to the subject and resize it so each pixel is 1/Detail of "
+            "the nozzle width at the keychain size below"
+        )
+        self.crop_resize_button.clicked.connect(self.crop_and_resize_action)
         self.crop_resize_button.setEnabled(False)
 
         self.detect_count_spin = QSpinBox()
@@ -626,15 +277,18 @@ class MainWindow(QMainWindow):
         self.detect_count_spin.setToolTip(
             "How many colours the Detect Colours button should find"
         )
+        self.detect_count_spin.valueChanged.connect(self._on_detect_count_edited)
 
-        self.toolheads_spin = QSpinBox()
-        self.toolheads_spin.setRange(1, 16)
-        self.toolheads_spin.setValue(DEFAULT_TOOLHEADS)
-        self.toolheads_spin.setKeyboardTracking(False)
-        self.toolheads_spin.setToolTip(
-            "Colours the printer can put on one bed; palette colours beyond "
-            "this print on extra beds"
+        self.toolheads_use_spin = QSpinBox()
+        self.toolheads_use_spin.setRange(1, DEFAULT_NOZZLES)
+        self.toolheads_use_spin.setValue(DEFAULT_NOZZLES)
+        self.toolheads_use_spin.setKeyboardTracking(False)
+        self.toolheads_use_spin.setToolTip(
+            "Colours that print on one bed; palette colours beyond this "
+            "print on extra beds"
         )
+        self.nozzle_count_spin.valueChanged.connect(self._on_nozzle_count_changed)
+        self.toolheads_use_spin.valueChanged.connect(self._on_toolheads_changed)
 
         self.detect_button = QPushButton("Detect Colours")
         self.detect_button.setToolTip(
@@ -702,6 +356,7 @@ class MainWindow(QMainWindow):
         # Solid-colour base with the shape of the keychain (the rembg mask);
         # geometry only, deliberately no preview in the app.
         self.backing_check = QCheckBox("Include backing")
+        self.backing_check.setChecked(True)  # colour layer on a single-colour base
         self.backing_check.toggled.connect(self._on_backing_toggled)
         self.backing_thickness_spin = QDoubleSpinBox()
         self.backing_thickness_spin.setRange(0.5, 50.0)
@@ -712,6 +367,7 @@ class MainWindow(QMainWindow):
         self.backing_color_combo = QComboBox()
         self.backing_color_combo.setToolTip("Backing colour (from the palette)")
         self.backing_color_combo.setEnabled(False)
+        self.backing_color_combo.activated.connect(self._on_backing_colour_picked)
 
         # ---------- key ring ----------
         self.ring_check = QCheckBox("Include key ring")
@@ -746,8 +402,7 @@ class MainWindow(QMainWindow):
         self.reposition_button.toggled.connect(self._on_reposition_toggled)
 
         self.template_combo = QComboBox()
-        templates = sorted(PROJECT_ROOT.glob("ref/*.3mf"))
-        for p in templates:
+        for p in template_files():
             self.template_combo.addItem(p.name, str(p))
         default_idx = next(
             (i for i in range(self.template_combo.count())
@@ -765,6 +420,41 @@ class MainWindow(QMainWindow):
         self.generate_button = QPushButton("Generate and Save 3MF")
         self.generate_button.clicked.connect(self.generate_3mf)
         self.generate_button.setEnabled(False)
+        # editing any export setting after a save makes that file stale
+        for sig in (
+            self.height_spin.valueChanged,
+            self.width_spin.valueChanged,
+            self.thickness_spin.valueChanged,
+            self.backing_thickness_spin.valueChanged,
+            self.ring_od_spin.valueChanged,
+            self.ring_id_spin.valueChanged,
+            self.backing_check.toggled,
+            self.ring_check.toggled,
+            self.height_auto.toggled,
+            self.width_auto.toggled,
+            self.backing_color_combo.currentIndexChanged,
+            self.ring_color_combo.currentIndexChanged,
+            self.template_combo.currentIndexChanged,
+            self.nozzle_dia_spin.valueChanged,
+        ):
+            sig.connect(self._invalidate_stage3)
+        # the detail text and the print preview follow nozzle and size edits
+        for sig in (
+            self.nozzle_dia_spin.valueChanged,
+            self.height_spin.valueChanged,
+            self.width_spin.valueChanged,
+        ):
+            sig.connect(self._on_detail_inputs_changed)
+
+        # Print preview: shows what the printer will actually print
+        self.preview_button = QPushButton("Show print preview")
+        self.preview_button.setCheckable(True)
+        self.preview_button.setToolTip(
+            "Show the colours as they will print: details too thin for the "
+            "nozzle are merged into their neighbours"
+        )
+        self.preview_button.toggled.connect(self._on_preview_toggled)
+        self.preview_button.setEnabled(False)
 
         def mm_row(spin: QDoubleSpinBox, chk: QCheckBox | None = None) -> QWidget:
             """Spin box + a fixed, non-editable 'mm' unit label (+ auto box)."""
@@ -778,10 +468,18 @@ class MainWindow(QMainWindow):
             row_layout.addStretch()
             return row
 
-        # ---------- workflow stage groups (REQUIREMENTS §2) ----------
-        # Stage 1 ends at Crop and Resize, stage 2 at Match Colours, stage
-        # 3 at a successful Generate and Save; the group border turns
-        # green when the stage is complete (_update_stages).
+        # ---------- workflow stage groups ----------
+        # Printer settings sit above the stages (no completion state). Stage
+        # 1 ends at Crop and Resize, stage 2 at Match Colours, stage 3 at a
+        # successful Generate and Save; the group border turns green when
+        # the stage is complete (_update_stages). Stage 2 / 3 stay locked
+        # until the stage before them is complete (_update_ui).
+        self.printer_box, printer = self._stage_group("Printer")
+        printer.addWidget(QLabel("Number of nozzles:"))
+        printer.addWidget(self.nozzle_count_spin)
+        printer.addWidget(QLabel("Nozzle diameter:"))
+        printer.addWidget(mm_row(self.nozzle_dia_spin))
+
         self.stage1_box, stage1 = self._stage_group("Stage 1: Prepare image")
         stage1.addWidget(self.load_button)
         stage1.addWidget(QLabel("Method:"))
@@ -795,11 +493,22 @@ class MainWindow(QMainWindow):
         # the confidence threshold, Flood Fill uses the tolerance)
         self.tolerance_label.setVisible(False)
         self.tolerance_slider.setVisible(False)
-        stage1.addWidget(QLabel("Target size:"))
-        stage1.addWidget(self.megapixels_spin)
+        stage1.addWidget(QLabel("Keychain height:"))
+        stage1.addWidget(mm_row(self.height_spin, self.height_auto))
+        stage1.addWidget(QLabel("Keychain width:"))
+        stage1.addWidget(mm_row(self.width_spin, self.width_auto))
+        stage1.addWidget(QLabel("Detail (pixels per nozzle width):"))
+        stage1.addWidget(self.detail_spin)
         stage1.addWidget(self.crop_resize_button)
+        stage1.addWidget(self.detail_label)
 
         self.stage2_box, stage2 = self._stage_group("Stage 2: Colours")
+        self.stage2_hint = self._lock_hint(
+            "Finish Stage 1 (Crop and Resize) to unlock"
+        )
+        stage2.addWidget(self.stage2_hint)
+        stage2.addWidget(QLabel("Toolheads to use:"))
+        stage2.addWidget(self.toolheads_use_spin)
         stage2.addWidget(QLabel("Number of colours to autodetect:"))
         stage2.addWidget(self.detect_count_spin)
         stage2.addWidget(self.detect_button)
@@ -809,13 +518,11 @@ class MainWindow(QMainWindow):
         stage2.addWidget(self.match_button)
 
         self.stage3_box, stage3 = self._stage_group("Stage 3: Generate and save")
-        stage3.addWidget(QLabel("Printer toolheads:"))
-        stage3.addWidget(self.toolheads_spin)
-        stage3.addWidget(QLabel("Keychain height:"))
-        stage3.addWidget(mm_row(self.height_spin, self.height_auto))
-        stage3.addWidget(QLabel("Keychain width:"))
-        stage3.addWidget(mm_row(self.width_spin, self.width_auto))
-        stage3.addWidget(QLabel("Thickness:"))
+        self.stage3_hint = self._lock_hint(
+            "Finish Stage 2 (Match Colours) to unlock"
+        )
+        stage3.addWidget(self.stage3_hint)
+        stage3.addWidget(QLabel("Colour layer thickness:"))
         stage3.addWidget(mm_row(self.thickness_spin))
         stage3.addWidget(self.backing_check)
         # Backing options are hidden until "Include backing" is ticked
@@ -848,6 +555,7 @@ class MainWindow(QMainWindow):
         for w in self._ring_option_widgets:
             stage3.addWidget(w)
             w.setVisible(self.ring_check.isChecked())
+        stage3.addWidget(self.preview_button)
         stage3.addWidget(QLabel("Template project:"))
         stage3.addWidget(self.template_combo)
         stage3.addWidget(self.generate_button)
@@ -857,6 +565,7 @@ class MainWindow(QMainWindow):
         # reachable when the window is shorter than the panels need.
         left_column = QWidget()
         left_layout = QVBoxLayout(left_column)
+        left_layout.addWidget(self.printer_box)
         left_layout.addWidget(self.stage1_box)
         left_layout.addWidget(self.stage2_box)
         left_layout.addStretch()
@@ -895,6 +604,10 @@ class MainWindow(QMainWindow):
         self.progress.setFixedSize(140, 16)
         self.progress.setVisible(False)
         self.statusBar().addWidget(self.progress)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setVisible(False)
+        self.cancel_button.clicked.connect(self._cancel_task)
+        self.statusBar().addWidget(self.cancel_button)
 
         self.statusBar().showMessage("Ready")
 
@@ -908,6 +621,13 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(box)
         layout.setContentsMargins(10, 14, 10, 10)
         return box, layout
+
+    def _lock_hint(self, text: str) -> QLabel:
+        """Short plain-language note shown at the top of a locked stage."""
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setStyleSheet("color: #d98a00; font-weight: normal;")
+        return label
 
     def _scroll_column(self, widget: QWidget) -> QScrollArea:
         """Fixed-width scrollable column: a vertical scrollbar appears when
@@ -934,6 +654,15 @@ class MainWindow(QMainWindow):
         ):
             box.setStyleSheet(STAGE_DONE_STYLE if done else STAGE_STYLE)
 
+    def _invalidate_stage3(self, *_args) -> None:
+        """Any change after an export makes the saved file stale: drop the
+        stage-3 green border until the next successful Generate and Save."""
+        if not getattr(self, "_stage3_done", False):
+            return
+        self._stage3_done = False
+        if hasattr(self, "stage3_box"):
+            self._update_stages()
+
     # ---------- Actions ----------
 
     @Slot()
@@ -947,17 +676,25 @@ class MainWindow(QMainWindow):
         if not path:
             logger.debug("load: dialog cancelled")
             return
+        self._load_path(path)
+
+    def _load_path(self, path: str) -> None:
+        """Load an image file: fresh history (empty palette) and defaults."""
+        if self._worker is not None:
+            return
         img = QImage(path)
         if img.isNull():
             logger.error("load: QImage could not decode %s", path)
             self.statusBar().showMessage(f"Could not load: {path}")
             return
         logger.info("load: %s (%s)", path, _describe(img))
-        # Loading a new image restarts the history and the palette, and
-        # resets every setting to its default (REQUIREMENTS.md §2)
+        # Loading a new image restarts the history (and with it the palette)
+        # and resets every setting to its default
         self._history = [State(image=img)]
         self._pos = 0
-        self._set_palette([])
+        self._image_path = path
+        self._label_counts = None
+        self._counts_palette = ()
         self._reset_settings_to_defaults()
         self._update_ui()
         self.statusBar().showMessage(f"Loaded {path}")
@@ -965,8 +702,9 @@ class MainWindow(QMainWindow):
     def _reset_settings_to_defaults(self) -> None:
         """Reset all user settings to defaults (called when a new image loads).
 
-        Model, threshold, target size, detection/toolheads, keychain size,
-        backing, key ring and template all go back to their initial values;
+        Printer settings, model, threshold, detection/toolheads, keychain
+        size, backing, key ring and template all go back to their initial
+        values;
         so do the preview pan/zoom and the ring position.
         """
         # rembg model + mask threshold
@@ -987,12 +725,18 @@ class MainWindow(QMainWindow):
         self.tolerance_slider.blockSignals(False)
         self._refresh_tolerance_label()
 
-        # crop + resize target, colour detection, toolheads
-        self.megapixels_spin.blockSignals(True)
-        self.megapixels_spin.setValue(DEFAULT_MEGAPIXELS)
-        self.megapixels_spin.blockSignals(False)
-        self.detect_count_spin.setValue(DEFAULT_DETECT_COLORS)
-        self.toolheads_spin.setValue(DEFAULT_TOOLHEADS)
+        # printer, toolheads to use, colour detection (follows the toolheads
+        # again until the user edits it)
+        self.nozzle_count_spin.setValue(DEFAULT_NOZZLES)
+        self.nozzle_dia_spin.setValue(DEFAULT_NOZZLE_MM)
+        self.detail_spin.setValue(DEFAULT_PX_PER_NOZZLE)
+        self.toolheads_use_spin.setMaximum(DEFAULT_NOZZLES)
+        self.toolheads_use_spin.setValue(DEFAULT_NOZZLES)
+        self._detect_user_edited = False
+        self._sync_detect_to_toolheads()
+        self._backing_touched = False
+        if self.preview_button.isChecked():
+            self.preview_button.setChecked(False)
 
         # keychain size: height 50 mm, width auto from aspect, thickness 5 mm
         self.width_auto.blockSignals(True)
@@ -1011,8 +755,8 @@ class MainWindow(QMainWindow):
         self.thickness_spin.blockSignals(False)
         self._recompute_dimensions()  # grey out the width box, recompute it
 
-        # backing off, default thickness
-        self.backing_check.setChecked(False)  # _on_backing_toggled disables boxes
+        # backing on (colour layer on a base), default thickness
+        self.backing_check.setChecked(True)  # _on_backing_toggled enables boxes
         self.backing_thickness_spin.blockSignals(True)
         self.backing_thickness_spin.setValue(DEFAULT_BACKING_MM)
         self.backing_thickness_spin.blockSignals(False)
@@ -1076,6 +820,10 @@ class MainWindow(QMainWindow):
             )
         self._worker.finished_ok.connect(self._on_rembg_done)
         self._worker.failed.connect(self._on_rembg_failed)
+        # free the QThread (and the image / session it holds) once it ends;
+        # otherwise every run stays parented to the window, and a dropped
+        # model session is never actually released
+        self._worker.finished.connect(self._worker.deleteLater)
         self._update_ui()  # disables inputs while the worker is busy
         self.progress.setRange(0, 0)  # inference gives no partial progress
         self.progress.setVisible(True)
@@ -1115,15 +863,14 @@ class MainWindow(QMainWindow):
                 kept_pct,
             )
         self._push_state(
-            State(
+            replace(
+                prev,
                 image=image,
                 source=source,
                 mask=mask,
                 threshold=threshold,
                 method=FLOOD_METHOD if flood else self._worker.model_name,
                 tolerance=tolerance,
-                cropped=prev.cropped,
-                matched=prev.matched,
             )
         )
         self._worker = None
@@ -1209,17 +956,7 @@ class MainWindow(QMainWindow):
         logger.info("threshold: committed change %s -> %s", state.threshold, threshold)
         image = apply_threshold(state.source, state.mask, threshold)
         # Keep source + raw mask so the new state stays threshold-editable
-        self._push_state(
-            State(
-                image=image,
-                source=state.source,
-                mask=state.mask,
-                threshold=threshold,
-                method=state.method,
-                cropped=state.cropped,
-                matched=state.matched,
-            )
-        )
+        self._push_state(replace(state, image=image, threshold=threshold, tolerance=None))
         self._update_ui()
         self.statusBar().showMessage(f"Mask threshold set to {threshold:.2f}")
 
@@ -1259,46 +996,125 @@ class MainWindow(QMainWindow):
         image = apply_threshold(state.source, mask, DEFAULT_THRESHOLD)
         # Keep source + mask so the new state stays tolerance-editable
         self._push_state(
-            State(
-                image=image,
-                source=state.source,
-                mask=mask,
-                method=FLOOD_METHOD,
-                tolerance=tolerance,
-                cropped=state.cropped,
-                matched=state.matched,
-            )
+            replace(state, image=image, mask=mask, method=FLOOD_METHOD, threshold=None, tolerance=tolerance)
         )
         self._update_ui()
         self.statusBar().showMessage(f"Flood fill tolerance set to {tolerance}")
 
-    # ---------- Crop to subject + resize to megapixels ----------
+    # ---------- Printer settings / physical detail ----------
+
+    @Slot(int)
+    def _on_nozzle_count_changed(self, count: int) -> None:
+        """The toolheads to use follow the nozzle count: the maximum tracks
+        it, the value is clamped, and it follows when it was at the max."""
+        spin = self.toolheads_use_spin
+        was_max = spin.value() == spin.maximum()
+        spin.setMaximum(count)  # clamps the value when it is now too high
+        if was_max:
+            spin.setValue(count)
+        logger.debug("printer: %d nozzle(s), toolheads to use %d", count, spin.value())
+
+    @Slot(int)
+    def _on_toolheads_changed(self, _value: int) -> None:
+        self._sync_detect_to_toolheads()
+        self._refresh_palette_title()
+        self._refresh_accessory_combos()
+        self._invalidate_stage3()
+
+    def _sync_detect_to_toolheads(self) -> None:
+        """Keep the autodetect count equal to the toolheads to use until the
+        user edits it."""
+        if self._detect_user_edited:
+            return
+        self._syncing_detect = True
+        self.detect_count_spin.setValue(self.toolheads_use_spin.value())
+        self._syncing_detect = False
+
+    @Slot(int)
+    def _on_detect_count_edited(self, _value: int) -> None:
+        if not self._syncing_detect:
+            self._detect_user_edited = True
+
+    def _detail_text(self) -> str:
+        """Plain-words resolution info shown under Crop and Resize."""
+        nozzle = self.nozzle_dia_spin.value()
+        if self._pos >= 0:
+            image = self._history[self._pos].image
+            iw, ih = image.width(), image.height()
+        else:
+            iw, ih = 1, 1
+        (w, h), ppm, capped = resize_target(
+            iw, ih, self.width_spin.value(), self.height_spin.value(), nozzle,
+            self.detail_spin.value(),
+        )
+        text = f"Detail: {ppm:.3g} pixels per mm ({w} \u00d7 {h} px)"
+        if capped:
+            text += f" - limited to {MAX_RESIZE_MEGAPIXELS:g} megapixels"
+        return text
+
+    def _refresh_detail_label(self) -> None:
+        self.detail_label.setText(self._detail_text())
 
     @Slot()
-    def crop_and_resize_to_megapixels(self) -> None:
-        if self._worker is not None or self._processing or self._pos < 0:
+    def _on_detail_inputs_changed(self, *_args) -> None:
+        self._refresh_detail_label()
+        # the preview was computed for the old nozzle / size: drop it
+        self._invalidate_preview()
+
+    # ---------- Crop to subject + resize to the nozzle-based resolution ----------
+
+    @Slot()
+    def crop_and_resize_action(self) -> None:
+        if self._worker is not None or self._pos < 0:
             logger.debug("crop_resize: ignored (busy=%s, pos=%d)", self._worker is not None, self._pos)
             return
         state = self._history[self._pos]
-        megapixels = self.megapixels_spin.value()
-        logger.info(
-            "crop_resize: %s + resize to %.2f MP on %s",
-            "crop to mask" if state.mask is not None else "crop to alpha",
-            megapixels,
-            _describe(state.image),
-        )
-        self._begin_progress("Cropping and resizing... please wait")
         try:
-            new_state, box, new_size = crop_and_resize(state, megapixels)
+            box = subject_box(state)
         except ValueError as exc:
             logger.error("crop_resize: %s", exc)
-            self._end_progress()
             self.statusBar().showMessage(
                 "Crop failed: nothing to crop to "
                 "(mask empty at the current threshold / image fully transparent)"
             )
             return
-        self._end_progress()
+        # The auto side comes from the crop box aspect FIRST, then the pixel
+        # size from the final keychain size and the nozzle.
+        self._update_dimension_values(aspect=(box[2], box[3]))
+        nozzle = self.nozzle_dia_spin.value()
+        detail = self.detail_spin.value()
+        target, ppm, capped = resize_target(
+            box[2], box[3], self.width_spin.value(), self.height_spin.value(),
+            nozzle, detail,
+        )
+        if capped:
+            logger.info(
+                "crop_resize: target capped at %.1f MP (%.2f pixels per mm)",
+                MAX_RESIZE_MEGAPIXELS,
+                ppm,
+            )
+        logger.info(
+            "crop_resize: %s + resize to %dx%d px (%.2f px/mm, detail %d px/nozzle, "
+            "nozzle %.2f mm, keychain %.1fx%.1f mm) on %s",
+            "crop to mask" if state.mask is not None else "crop to alpha",
+            target[0],
+            target[1],
+            ppm,
+            detail,
+            nozzle,
+            self.width_spin.value(),
+            self.height_spin.value(),
+            _describe(state.image),
+        )
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            new_state, box, new_size = crop_and_resize(state, target, box)
+        except ValueError as exc:
+            logger.error("crop_resize: %s", exc)
+            self.statusBar().showMessage(f"Crop failed: {exc}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
         logger.info(
             "crop_resize: crop box x=%d y=%d w=%d h=%d -> resized to %dx%d (%.2f MP)",
             box[0],
@@ -1313,35 +1129,127 @@ class MainWindow(QMainWindow):
         self._update_ui()
         self.statusBar().showMessage(
             f"Cropped to {'mask' if state.mask is not None else 'image'} and resized "
-            f"to {new_size[0]}x{new_size[1]} ({megapixels:.2f} MP)"
+            f"to {new_size[0]}x{new_size[1]} px ({ppm:.3g} pixels per mm)"
         )
+
+    # ---------- Background tasks (detect / match / generate / preview) ----------
+
+    def _start_task(
+        self,
+        name: str,
+        fn,
+        message: str,
+        on_done,
+        on_failed=None,
+        determinate: bool = True,
+        cancellable: bool = True,
+    ) -> None:
+        """Run ``fn(report)`` on a TaskWorker; the UI stays locked (_update_ui)
+        until it finishes, fails or is cancelled."""
+        worker = TaskWorker(fn, name, self)
+        self._worker = worker
+        self._task_cancel_state = "running"
+        worker.progress.connect(self.progress.setValue)
+
+        def _done(result) -> None:
+            self._finish_task()
+            on_done(result)
+
+        def _failed(_tb: str) -> None:
+            self._finish_task()
+            exc = worker.error
+            if on_failed is not None:
+                on_failed(exc)
+            else:
+                self.statusBar().showMessage(self._failure_text(name, exc))
+
+        worker.finished_ok.connect(_done)
+        worker.failed.connect(_failed)
+        worker.cancelled.connect(self._on_task_cancelled)
+        worker.finished.connect(worker.deleteLater)
+        if determinate:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+        else:
+            self.progress.setRange(0, 0)
+        self.progress.setVisible(True)
+        self.cancel_button.setVisible(cancellable)
+        self.cancel_button.setEnabled(cancellable)
+        self.statusBar().showMessage(message)
+        self._update_ui()
+        worker.start()
+
+    def _failure_text(self, name: str, exc: BaseException | None) -> str:
+        if isinstance(exc, (ValueError, RuntimeError)):
+            return f"{name} failed: {exc}"
+        return f"{name} failed: {exc!r} (see log: {LOG_DIR})"
+
+    def _finish_task(self) -> None:
+        """Common end of every background task: never leave the UI locked."""
+        self._worker = None
+        self.progress.setVisible(False)
+        self.cancel_button.setVisible(False)
+        self._update_ui()
+
+    @Slot()
+    def _cancel_task(self) -> None:
+        if isinstance(self._worker, TaskWorker):
+            self._worker.cancel()
+            self.cancel_button.setEnabled(False)
+            self.statusBar().showMessage("Cancelling...")
+
+    @Slot()
+    def _on_task_cancelled(self) -> None:
+        was_preview = self.preview_button.isChecked()
+        self._finish_task()
+        if was_preview:
+            self.preview_button.setChecked(False)  # nothing to show
+        self.statusBar().showMessage("Cancelled")
 
     # ---------- Color palette (toolhead colors) ----------
 
+    @property
+    def _palette(self) -> list[tuple[int, int, int]]:
+        """The palette of the current history state."""
+        if self._pos < 0:
+            return []
+        return list(self._history[self._pos].palette)
+
     @Slot()
     def detect_colors_action(self) -> None:
-        if self._worker is not None or self._processing or self._pos < 0:
+        if self._worker is not None or not self._stage2_unlocked():
             logger.debug("detect_colors: ignored (busy=%s, pos=%d)", self._worker is not None, self._pos)
             return
         k = self.detect_count_spin.value()
-        image = self._history[self._pos].image
+        image = self._history[self._pos].image.copy()  # independent copy
         logger.info("detect_colors: k=%d colours on %s", k, _describe(image))
-        self._begin_progress("Detecting colours... please wait")
-        try:
-            colors = detect_colors(image, k)
-        except ValueError as exc:
-            logger.error("detect_colors: %s", exc)
-            self._end_progress()
-            self.statusBar().showMessage("Colour detection failed: image has no opaque pixels")
-            return
-        self._end_progress()
-        logger.info(
-            "detect_colors: palette = %s",
-            ", ".join(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in colors),
-        )
-        self._set_palette(colors)
-        self.statusBar().showMessage(
-            f"Detected {len(colors)} colours (now K-means) - add or remove to adjust"
+
+        def done(colors) -> None:
+            logger.info(
+                "detect_colors: palette = %s",
+                ", ".join(f"#{r:02X}{g:02X}{b:02X}" for r, g, b in colors),
+            )
+            self._push_palette(colors)
+            self.statusBar().showMessage(
+                f"Detected {len(colors)} colours - add or remove to adjust"
+            )
+
+        def failed(exc) -> None:
+            if isinstance(exc, ValueError):
+                self.statusBar().showMessage(
+                    "Colour detection failed: image has no opaque pixels"
+                )
+            else:
+                self.statusBar().showMessage(self._failure_text("Colour detection", exc))
+
+        self._start_task(
+            "detect_colors",
+            lambda report: detect_colors(image, k),
+            "Detecting colours... please wait",
+            done,
+            failed,
+            determinate=False,
+            cancellable=False,
         )
 
     @Slot(bool)
@@ -1352,95 +1260,160 @@ class MainWindow(QMainWindow):
         else:
             self.preview.unsetCursor()
 
+    def _push_palette(self, colors) -> None:
+        """Palette edit = a new undo state with the same image and the new
+        palette. The matched image no longer reflects the palette, so Stage 3
+        locks again until Match Colours runs."""
+        prev = self._history[self._pos]
+        self._push_state(replace(prev, palette=tuple(colors), matched=False))
+        self._update_ui()
+
     def _add_palette_color(self, rgb: tuple[int, int, int]) -> None:
         if rgb in self._palette:
             logger.debug("palette: %s already in palette", rgb)
             self.statusBar().showMessage("That colour is already in the palette")
             return
-        self._palette.append(rgb)
+        colors = self._palette + [rgb]
         logger.info(
             "palette: added #%02X%02X%02X (%d color(s), %d toolhead(s))",
             rgb[0],
             rgb[1],
             rgb[2],
-            len(self._palette),
-            self.toolheads_spin.value(),
+            len(colors),
+            self.toolheads_use_spin.value(),
         )
-        self._refresh_palette_ui()
+        self._push_palette(colors)
 
-    @Slot()
     def _remove_palette_color(self, index: int) -> None:
-        if not (0 <= index < len(self._palette)):
+        colors = self._palette
+        if not (0 <= index < len(colors)) or self._worker is not None:
             return
-        rgb = self._palette.pop(index)
+        rgb = colors.pop(index)
         logger.info(
             "palette: removed #%02X%02X%02X (%d color(s) left)",
             rgb[0],
             rgb[1],
             rgb[2],
-            len(self._palette),
+            len(colors),
         )
-        self._refresh_palette_ui()
+        self._push_palette(colors)
 
-    def _set_palette(self, colors: list[tuple[int, int, int]]) -> None:
-        self._palette = list(colors)
-        self._refresh_palette_ui()
+    # -- backing / ring colour dropdowns (main-bed colours only) --
 
-    def _refresh_color_combo(self, combo: QComboBox) -> None:
-        """Refill a palette-colour dropdown; the current selection (by RGB)
-        is preserved when the palette changes."""
-        prev_rgb = combo.currentData()
+    def _counts_valid(self) -> bool:
+        return self._label_counts is not None and self._counts_palette == tuple(
+            self._palette
+        )
+
+    def _accessory_allowed(self) -> list[int]:
+        """Palette indices the backing / ring may use: only colours on the
+        main bed when the palette is larger than the toolheads to use (an
+        extra-bed colour would need one more toolhead than the printer has).
+        Before Match Colours has counted the cells every colour is offered;
+        build_model still validates."""
+        n = len(self._palette)
+        if self._counts_valid():
+            return export3mf.accessory_colour_indices(
+                self._label_counts, self.toolheads_use_spin.value()
+            )
+        return list(range(n))
+
+    def _fill_colour_combo(
+        self,
+        combo: QComboBox,
+        allowed: list[int],
+        fallback: int | None,
+        keep: bool = True,
+    ) -> None:
+        """Refill a palette-colour dropdown with the allowed colours; the
+        selection (by RGB) is kept while still allowed, else the fallback
+        (the most-used allowed colour)."""
+        prev_rgb = combo.currentData() if keep else None
+        palette = self._palette
         combo.blockSignals(True)
         combo.clear()
-        for r, g, b in self._palette:
+        sel = None
+        fb = None
+        for pos, i in enumerate(allowed):
+            r, g, b = palette[i]
             pm = QPixmap(16, 16)
             pm.fill(QColor(r, g, b))
-            combo.addItem(QIcon(pm), f"Colour {combo.count() + 1}", (r, g, b))
-        idx = 0
-        if isinstance(prev_rgb, tuple):
-            for i, rgb in enumerate(self._palette):
-                if rgb == prev_rgb:
-                    idx = i
-                    break
-        if self._palette:
-            combo.setCurrentIndex(idx)
+            combo.addItem(QIcon(pm), f"Colour {i + 1}", (r, g, b))
+            if prev_rgb is not None and (r, g, b) == prev_rgb:
+                sel = pos
+            if i == fallback:
+                fb = pos
+        if sel is None:
+            sel = fb if fb is not None else 0
+        if allowed:
+            combo.setCurrentIndex(sel)
         combo.blockSignals(False)
 
+    def _refresh_accessory_combos(self, reset_backing: bool = False) -> None:
+        allowed = self._accessory_allowed()
+        default = None
+        if allowed:
+            if self._counts_valid():
+                default = max(allowed, key=lambda i: self._label_counts[i])
+            else:
+                default = allowed[0]
+        before_ring = self.ring_color_combo.currentData()
+        self._fill_colour_combo(
+            self.backing_color_combo, allowed, default, keep=not reset_backing
+        )
+        self._fill_colour_combo(self.ring_color_combo, allowed, default)
+        if self.ring_color_combo.currentData() != before_ring:
+            self._invalidate_stage3()
+
+    @Slot(int)
+    def _on_backing_colour_picked(self, _index: int) -> None:
+        self._backing_touched = True  # the user's choice is preserved
+
     def _set_option_widgets_enabled(self) -> None:
-        """Enable/disable backing/ring widgets per checkbox, palette, busy."""
-        idle = self._worker is None and not self._processing and self._pos >= 0
+        """Enable/disable backing/ring widgets per checkbox, palette, stage 3."""
+        on = self._stage3_unlocked()
         has_pal = bool(self._palette)
-        self.backing_thickness_spin.setEnabled(self.backing_check.isChecked() and idle)
+        self.backing_thickness_spin.setEnabled(self.backing_check.isChecked() and on)
         self.backing_color_combo.setEnabled(
-            self.backing_check.isChecked() and idle and has_pal
+            self.backing_check.isChecked() and on and has_pal
         )
-        self.ring_od_spin.setEnabled(self.ring_check.isChecked() and idle)
-        self.ring_id_spin.setEnabled(self.ring_check.isChecked() and idle)
+        self.ring_od_spin.setEnabled(self.ring_check.isChecked() and on)
+        self.ring_id_spin.setEnabled(self.ring_check.isChecked() and on)
         self.ring_color_combo.setEnabled(
-            self.ring_check.isChecked() and idle and has_pal
+            self.ring_check.isChecked() and on and has_pal
         )
-        self.reposition_button.setEnabled(self.ring_check.isChecked() and idle)
+        self.reposition_button.setEnabled(self.ring_check.isChecked() and on)
+
+    def _refresh_palette_title(self) -> None:
+        palette = self._palette
+        heads = self.toolheads_use_spin.value()
+        extra = max(0, len(palette) - heads)
+        self.palette_title.setWordWrap(True)
+        if extra:
+            # export keeps the `heads` most-used colours on bed 1; each of
+            # the rest becomes its own object on its own bed
+            self.palette_title.setText(
+                f"Palette ({len(palette)}/{heads}): the {extra} "
+                f"least-used colour(s) will print on {extra} extra bed(s)"
+            )
+            self.palette_title.setStyleSheet("color: #d98a00;")
+        else:
+            self.palette_title.setText(f"Palette ({len(palette)}/{heads}):")
+            self.palette_title.setStyleSheet("")
 
     def _refresh_palette_ui(self) -> None:
-        # Rebuild the palette rows: swatch + hex + a cross button to remove
+        # Rebuild the palette rows: a colour swatch + a cross button to
+        # remove it (colours are never shown as codes)
         while self.palette_layout.count():
             item = self.palette_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
-        self.palette_title.setText(
-            f"Palette ({len(self._palette)}/{self.toolheads_spin.value()}):"
-        )
+        self._palette_remove_buttons = []
+        self._shown_palette = tuple(self._palette)
+        self._invalidate_stage3()
+        self._refresh_palette_title()
         # keep the backing / ring colour dropdowns in sync with the palette
-        self._refresh_color_combo(self.backing_color_combo)
-        self._refresh_color_combo(self.ring_color_combo)
-        self._set_option_widgets_enabled()
-        # Match Colours is only meaningful with at least one palette color
-        self.match_button.setEnabled(
-            bool(self._palette)
-            and self._pos >= 0
-            and self._worker is None
-            and not self._processing
-        )
+        self._refresh_accessory_combos()
         if not self._palette:
             empty = QLabel("(empty)")
             empty.setStyleSheet("color: #888;")
@@ -1456,10 +1429,12 @@ class MainWindow(QMainWindow):
                 f"background-color: rgb({r},{g},{b}); border: 1px solid #888;"
             )
             remove_button = QToolButton()
-            remove_button.setText("\u2715")  # ✕
+            remove_button.setText("\u2715")  # cross
             remove_button.setToolTip("Remove this colour")
             remove_button.setAutoRaise(True)
+            remove_button.setEnabled(self._stage2_unlocked())
             remove_button.clicked.connect(lambda _checked=False, idx=i: self._remove_palette_color(idx))
+            self._palette_remove_buttons.append(remove_button)
             row_layout.addWidget(swatch)
             row_layout.addWidget(remove_button)
             row_layout.addStretch()
@@ -1486,6 +1461,7 @@ class MainWindow(QMainWindow):
                     self._ring_dragging = False
                     fx, fy = self._ring_pos
                     logger.info("ring: position set to (%.3f, %.3f)", fx, fy)
+                    self._invalidate_stage3()
                     self.statusBar().showMessage(
                         "Key ring placed (middle top is the default position)"
                     )
@@ -1612,57 +1588,68 @@ class MainWindow(QMainWindow):
 
     # ---------- Match colours to the palette ----------
 
-    def _begin_progress(self, message: str) -> None:
-        """Show the indeterminate progress bar and block other actions."""
-        self._processing = True
-        self.progress.setRange(0, 0)
-        self.progress.setVisible(True)
-        self.statusBar().showMessage(message)
-        self._update_ui()
-        QApplication.processEvents()
-
-    def _end_progress(self) -> None:
-        self._processing = False
-        self.progress.setVisible(False)
-        self._update_ui()
-
     @Slot()
     def match_colours(self) -> None:
-        if self._worker is not None or self._processing or self._pos < 0:
+        if self._worker is not None or not self._stage2_unlocked():
             logger.debug("match_colours: ignored (busy=%s, pos=%d)", self._worker is not None, self._pos)
             return
-        if not self._palette:
+        palette = self._palette
+        if not palette:
             logger.debug("match_colours: palette empty")
             self.statusBar().showMessage("Palette is empty - detect or pick colours first")
             return
-        image = self._history[self._pos].image
-        prev_cropped = self._history[self._pos].cropped
+        image = self._history[self._pos].image.copy()  # independent copy
+        nozzle = self.nozzle_dia_spin.value()
+        width_mm, height_mm = self.width_spin.value(), self.height_spin.value()
         logger.info(
             "match_colours: %d palette colour(s) on %s",
-            len(self._palette),
+            len(palette),
             _describe(image),
         )
-        t0 = time.perf_counter()
-        self._begin_progress("Matching colours... please wait")
-        self.progress.setRange(0, 100)
-        try:
-            def _progress(done: int, total: int) -> None:
-                self.progress.setValue(int(100 * done / total))
-                QApplication.processEvents()
 
-            matched = match_colors_image(image, self._palette, _progress)
-        except ValueError as exc:
-            logger.error("match_colours: %s", exc)
-            self._end_progress()
-            self.statusBar().showMessage("Colour matching failed: image has no visible pixels")
-            return
-        logger.info("match_colours: done in %.2fs", time.perf_counter() - t0)
-        # New state has no source/mask: the image is now palette-quantized,
-        # re-thresholding it would undo the match.
-        self._push_state(State(image=matched, cropped=prev_cropped, matched=True))
-        self._end_progress()
-        self.statusBar().showMessage(
-            f"Every colour matched to the closest of {len(self._palette)} palette colours"
+        def work(report):
+            matched = match_colors_image(
+                image, palette, lambda d, t: report(0.4 * d / max(1, t))
+            )
+            rgba = np.asarray(qimage_to_pil(matched))
+            # the same label pipeline the export uses decides which colours
+            # are on the main bed (and so allowed for ring / backing)
+            _labels, stats = export3mf.prepare_labels(
+                rgba,
+                palette,
+                export3mf.lattice_cell_mm(rgba.shape, width_mm, height_mm),
+                export3mf.min_feature_for(nozzle),
+                lambda d, t, _s: report(0.4 + 0.6 * d / max(1, t)),
+            )
+            return matched, stats["counts"], tuple(palette)
+
+        def done(result) -> None:
+            matched, counts, pal = result
+            cur = self._history[self._pos]
+            # New state has no source/mask: the image is now palette-quantized,
+            # re-thresholding it would undo the match.
+            self._push_state(
+                State(image=matched, cropped=cur.cropped, matched=True, palette=cur.palette)
+            )
+            self._label_counts = counts
+            self._counts_palette = pal
+            # backing defaults to the most-used colour until the user picks
+            self._refresh_accessory_combos(reset_backing=not self._backing_touched)
+            self._update_ui()
+            self.statusBar().showMessage(
+                f"Every colour matched to the closest of {len(pal)} palette colours"
+            )
+
+        def failed(exc) -> None:
+            if isinstance(exc, ValueError):
+                self.statusBar().showMessage(
+                    "Colour matching failed: image has no visible pixels"
+                )
+            else:
+                self.statusBar().showMessage(self._failure_text("Colour matching", exc))
+
+        self._start_task(
+            "match_colours", work, "Matching colours... please wait", done, failed
         )
 
     # ---------- Keychain size (height / width / thickness) ----------
@@ -1688,8 +1675,21 @@ class MainWindow(QMainWindow):
     def _recompute_dimensions(self) -> None:
         if self._pos < 0:
             return
-        image = self._history[self._pos].image
-        iw, ih = image.width(), image.height()
+        self._update_dimension_values()
+        if self.ring_check.isChecked():
+            self._show_current()  # ring overlay scale follows the size boxes
+
+    def _update_dimension_values(self, aspect: tuple[int, int] | None = None) -> None:
+        """Recompute the auto size box and ring defaults (no redraw). The
+        auto side follows the current image's aspect, or ``aspect`` = (w, h)
+        when given (Crop and Resize passes the crop box)."""
+        if self._pos < 0:
+            return
+        if aspect is not None:
+            iw, ih = aspect
+        else:
+            image = self._history[self._pos].image
+            iw, ih = image.width(), image.height()
         if self.width_auto.isChecked():
             # width is the auto side: compute it from height + aspect ratio
             h = self.height_spin.value()
@@ -1704,8 +1704,6 @@ class MainWindow(QMainWindow):
             self.height_spin.setValue(h)
             self.height_spin.blockSignals(False)
         self._update_ring_defaults()
-        if self.ring_check.isChecked():
-            self._show_current()  # ring overlay scale follows the size boxes
 
     def _update_ring_defaults(self) -> None:
         """Width-driven ring diameter defaults (until the user overrides):
@@ -1740,27 +1738,43 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def generate_3mf(self) -> None:
-        if self._worker is not None or self._processing or self._pos < 0:
+        if self._worker is not None or not self._stage3_unlocked():
             logger.debug("generate_3mf: ignored (busy=%s, pos=%d)", self._worker is not None, self._pos)
             return
         if not self._palette:
             self.statusBar().showMessage("Palette is empty - detect or pick colours first")
             return
-        template = self.template_combo.currentData()
-        if template is None:
-            self.statusBar().showMessage("No template project found in ref/")
+        if self.template_combo.currentData() is None:
+            self.statusBar().showMessage(
+                f"No template project found in {APP_DIR / 'ref'}"
+            )
             return
-        output_dir = PROJECT_ROOT / "output"
-        output_dir.mkdir(exist_ok=True)
+        # Suggest the project root (or the .exe's folder when compiled), or
+        # the folder last saved to; the file is named after the loaded image.
+        save_dir = self._save_dir if self._save_dir.is_dir() else APP_DIR
+        stem = Path(self._image_path).stem if self._image_path else "keychain"
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save 3MF",
-            str(output_dir / "keychain.3mf"),
+            str(save_dir / f"{stem}.3mf"),
             "3MF project (*.3mf)",
         )
         if not path:
             logger.debug("generate_3mf: dialog cancelled")
             return
+        self._start_generate(path)
+
+    def _start_generate(self, path: str) -> None:
+        """Collect the settings and run build_model + write_3mf on a worker."""
+        if self._worker is not None or self._pos < 0:
+            return
+        palette = self._palette
+        template = self.template_combo.currentData()
+        if not palette or template is None:
+            return
+        if not path.lower().endswith(".3mf"):
+            path += ".3mf"
+        self._save_dir = Path(path).parent
         self._recompute_dimensions()
         width_mm = self.width_spin.value()
         height_mm = self.height_spin.value()
@@ -1777,13 +1791,13 @@ class MainWindow(QMainWindow):
                 )
                 return
             rgb = self.ring_color_combo.currentData()
-            if not isinstance(rgb, tuple) or rgb not in self._palette:
+            if not isinstance(rgb, tuple) or rgb not in palette:
                 self.statusBar().showMessage("Pick a ring colour from the palette")
                 return
             ring = export3mf.RingOptions(
                 od,
                 inner,
-                self._palette.index(rgb),
+                palette.index(rgb),
                 self._ring_pos[0],
                 self._ring_pos[1],
             )
@@ -1791,74 +1805,153 @@ class MainWindow(QMainWindow):
         backing = None
         if self.backing_check.isChecked():
             rgb = self.backing_color_combo.currentData()
-            if not isinstance(rgb, tuple) or rgb not in self._palette:
+            if not isinstance(rgb, tuple) or rgb not in palette:
                 self.statusBar().showMessage("Pick a backing colour from the palette")
                 return
             backing = export3mf.BackingOptions(
-                self.backing_thickness_spin.value(), self._palette.index(rgb)
+                self.backing_thickness_spin.value(), palette.index(rgb)
             )
 
-        toolheads = self.toolheads_spin.value()
-        if len(self._palette) > toolheads:
+        toolheads = self.toolheads_use_spin.value()
+        nozzle = self.nozzle_dia_spin.value()
+        if len(palette) > toolheads:
             logger.info(
                 "generate_3mf: palette (%d colours) > toolheads (%d): extra "
                 "colours print on their own beds",
-                len(self._palette),
+                len(palette),
                 toolheads,
             )
-        rgba = np.asarray(qimage_to_pil(self._history[self._pos].image))
+        # independent copy: the worker must not share memory with the UI
+        rgba = np.array(qimage_to_pil(self._history[self._pos].image))
         logger.info(
             "generate_3mf: %dx%d px image -> %.1fx%.1fx%.1f mm, toolheads=%d, "
-            "ring=%s, backing=%s, template=%s -> %s",
+            "nozzle=%.2f, ring=%s, backing=%s, template=%s -> %s",
             rgba.shape[1],
             rgba.shape[0],
             width_mm,
             height_mm,
             thickness_mm,
             toolheads,
+            nozzle,
             ring,
             backing,
             template,
             path,
         )
-        t0 = time.perf_counter()
-        self._begin_progress("Generating 3MF... please wait")
-        self.progress.setRange(0, 100)
-        try:
-            def _progress(done: int, total: int, _stage: str) -> None:
-                self.progress.setValue(10 + int(70 * done / max(1, total)))
-                QApplication.processEvents()
 
-            self.progress.setValue(5)
+        def work(report):
             model = export3mf.build_model(
                 rgba,
-                list(self._palette),
+                palette,
                 width_mm,
                 height_mm,
                 thickness_mm,
                 toolheads,
                 ring=ring,
                 backing=backing,
-                progress_cb=_progress,
+                progress_cb=lambda d, t, _s: report(0.85 * d / max(1, t)),
+                nozzle_mm=nozzle,
             )
-            self.progress.setValue(85)
-            QApplication.processEvents()
-            export3mf.write_3mf(template, path, model, list(self._palette))
-            self.progress.setValue(100)
-        except (ValueError, RuntimeError) as exc:
-            logger.error("generate_3mf: %s", exc)
-            self._end_progress()
-            self.statusBar().showMessage(f"3MF generation failed: {exc}")
-            return
-        logger.info("generate_3mf: saved in %.2fs", time.perf_counter() - t0)
-        self._stage3_done = True  # stage 3 complete (green border)
-        self._end_progress()
-        self.statusBar().showMessage(
-            f"Saved {Path(path).name} "
-            f"({width_mm:.1f}x{height_mm:.1f}x{thickness_mm:.1f} mm, "
-            f"{len(model.pieces)} bed(s), {model.part_count} parts, verified - "
-            "open it in the slicer to preview)"
+            export3mf.write_3mf(
+                template,
+                path,
+                model,
+                palette,
+                progress_cb=lambda d, t, _s: report(0.85 + 0.15 * d / max(1, t)),
+            )
+            return model
+
+        def done(model) -> None:
+            self._stage3_done = True  # stage 3 complete (green border)
+            self._update_ui()
+            self.statusBar().showMessage(
+                f"Saved {Path(path).name} "
+                f"({width_mm:.1f}x{height_mm:.1f}x{thickness_mm:.1f} mm, "
+                f"{len(model.pieces)} bed(s), {model.part_count} parts, verified - "
+                "open it in the slicer to preview)"
+            )
+
+        def failed(exc) -> None:
+            if isinstance(exc, (ValueError, RuntimeError)):
+                self.statusBar().showMessage(f"3MF generation failed: {exc}")
+            elif isinstance(exc, OSError):
+                # e.g. the file is open in the slicer, or the folder is read-only
+                self.statusBar().showMessage(
+                    f"Could not save {Path(path).name}: {exc.strerror or exc} "
+                    "(is it open in the slicer?)"
+                )
+            else:
+                self.statusBar().showMessage(f"3MF generation failed: {exc!r}")
+
+        self._start_task(
+            "generate_3mf", work, "Generating 3MF... please wait", done, failed
         )
+
+    # ---------- Print preview ----------
+
+    @Slot(bool)
+    def _on_preview_toggled(self, checked: bool) -> None:
+        if not checked:
+            self._preview_image = None
+            self._preview_stats = None
+            if self._pos >= 0 and self._worker is None:
+                self._show_current()
+            return
+        if self._worker is not None or not self._stage3_unlocked():
+            self.preview_button.blockSignals(True)
+            self.preview_button.setChecked(False)
+            self.preview_button.blockSignals(False)
+            return
+        palette = self._palette
+        rgba = np.array(qimage_to_pil(self._history[self._pos].image))
+        size_px = (rgba.shape[1], rgba.shape[0])
+        nozzle = self.nozzle_dia_spin.value()
+        cell_mm = export3mf.lattice_cell_mm(
+            rgba.shape, self.width_spin.value(), self.height_spin.value()
+        )
+        min_mm = export3mf.min_feature_for(nozzle)
+
+        def work(report):
+            return export3mf.prepare_labels(
+                rgba, palette, cell_mm, min_mm, lambda d, t, _s: report(d / max(1, t))
+            )
+
+        def done(result) -> None:
+            labels, stats = result
+            if not self.preview_button.isChecked():
+                return
+            self._preview_image = labels_to_qimage(
+                labels, palette, size_px, export3mf.COARSE_BLOCK_PX
+            )
+            self._preview_stats = stats
+            # keep counts current for the ring / backing choices
+            self._update_ui()
+            n = stats["thin_features"]
+            if n:
+                self.statusBar().showMessage(
+                    f"Print preview: {n} thin detail{'s' if n != 1 else ''} too small "
+                    f"for a {nozzle:.2f} mm nozzle {'were' if n != 1 else 'was'} merged "
+                    "into neighbouring colours"
+                )
+            else:
+                self.statusBar().showMessage(
+                    f"Print preview: nothing is too thin for a {nozzle:.2f} mm nozzle"
+                )
+
+        def failed(exc) -> None:
+            self.preview_button.setChecked(False)
+            self.statusBar().showMessage(self._failure_text("Print preview", exc))
+
+        self._start_task(
+            "print_preview", work, "Preparing print preview...", done, failed
+        )
+
+    def _invalidate_preview(self) -> None:
+        """The image state, palette, nozzle or size changed: the preview is
+        stale, so switch it off (the user can switch it on again)."""
+        btn = getattr(self, "preview_button", None)
+        if btn is not None and btn.isChecked() and self._worker is None:
+            btn.setChecked(False)
 
     # ---------- History (undo / redo, last MAX_HISTORY actions) ----------
 
@@ -1873,11 +1966,15 @@ class MainWindow(QMainWindow):
             logger.debug("history: trimmed %d oldest state(s)", overflow)
         self._pos = len(self._history) - 1
         logger.debug("history: %d state(s), pos=%d", len(self._history), self._pos)
+        self._invalidate_stage3()
+        self._invalidate_preview()
 
     @Slot()
     def undo(self) -> None:
         if self._pos > 0:
             self._pos -= 1
+            self._invalidate_stage3()
+            self._invalidate_preview()
             logger.debug("undo: pos=%d of %d", self._pos, len(self._history) - 1)
             self._update_ui()
             self.statusBar().showMessage(f"Undo (step {self._pos}/{MAX_HISTORY} back)")
@@ -1886,55 +1983,94 @@ class MainWindow(QMainWindow):
     def redo(self) -> None:
         if self._pos < len(self._history) - 1:
             self._pos += 1
+            self._invalidate_stage3()
+            self._invalidate_preview()
             logger.debug("redo: pos=%d of %d", self._pos, len(self._history) - 1)
             self._update_ui()
             self.statusBar().showMessage("Redo")
 
     # ---------- Preview ----------
 
+    def _state(self) -> State | None:
+        return self._history[self._pos] if self._pos >= 0 else None
+
+    def _stage1_unlocked(self) -> bool:
+        """Stage 1 works once an image is loaded (and nothing is running)."""
+        return self._worker is None and self._pos >= 0
+
+    def _stage2_unlocked(self) -> bool:
+        """Stage 2 needs Stage 1 complete: the current state is cropped."""
+        state = self._state()
+        return self._worker is None and state is not None and state.cropped
+
+    def _stage3_unlocked(self) -> bool:
+        """Stage 3 needs Stage 2 complete: the current state is matched."""
+        state = self._state()
+        return self._worker is None and state is not None and state.matched
+
     def _update_ui(self) -> None:
-        idle = self._worker is None and not self._processing
+        idle = self._worker is None
         self._update_stages()
         self.undo_action.setEnabled(self._pos > 0 and idle)
         self.redo_action.setEnabled(self._pos < len(self._history) - 1 and idle)
-        self.load_button.setEnabled(idle)
-        self.remove_bg_button.setEnabled(self._pos >= 0 and idle)
-        self.model_combo.setEnabled(idle)
+        # the palette belongs to the current state: undo/redo/edits rebuild
+        # the rows and dropdowns
+        if tuple(self._palette) != self._shown_palette:
+            self._refresh_palette_ui()
 
-        state = self._history[self._pos] if self._pos >= 0 else None
+        state = self._state()
+        s1, s2, s3 = self._stage1_unlocked(), self._stage2_unlocked(), self._stage3_unlocked()
+
+        # Printer settings: always editable while idle
+        self.nozzle_count_spin.setEnabled(idle)
+        self.nozzle_dia_spin.setEnabled(idle)
+
+        # ---- Stage 1: enabled once an image is loaded ----
+        self.load_button.setEnabled(idle)
+        self.remove_bg_button.setEnabled(s1)
+        self.model_combo.setEnabled(idle)
         has_mask = state is not None and state.mask is not None
         flood_state = state is not None and state.method == FLOOD_METHOD
         # Each slider only acts on states produced by its own method
-        self.threshold_slider.setEnabled(has_mask and not flood_state)
-        self.tolerance_slider.setEnabled(has_mask and flood_state)
+        self.threshold_slider.setEnabled(has_mask and not flood_state and idle)
+        self.tolerance_slider.setEnabled(has_mask and flood_state and idle)
         # Crop+resize works before rembg too: the crop box then comes from
         # the image's own transparency (PNG alpha) or the full frame.
-        self.megapixels_spin.setEnabled(self._pos >= 0 and idle)
-        self.crop_resize_button.setEnabled(self._pos >= 0 and idle)
+        self.crop_resize_button.setEnabled(s1)
+        self.detail_spin.setEnabled(s1)
+        self.height_spin.setEnabled(s1 and not self.height_auto.isChecked())
+        self.width_spin.setEnabled(s1 and not self.width_auto.isChecked())
+        self.height_auto.setEnabled(s1 and not self.width_auto.isChecked())
+        self.width_auto.setEnabled(s1 and not self.height_auto.isChecked())
 
-        color_enabled = self._pos >= 0 and idle
-        if not color_enabled and self.pick_button.isChecked():
+        # ---- Stage 2: needs the cropped state ----
+        self.stage2_hint.setVisible(not (state is not None and state.cropped))
+        if not s2 and self.pick_button.isChecked():
             self.pick_button.setChecked(False)  # disarms the cross cursor too
-        if not color_enabled and self.reposition_button.isChecked():
+        self.detect_count_spin.setEnabled(s2)
+        self.toolheads_use_spin.setEnabled(s2)
+        self.detect_button.setEnabled(s2)
+        self.pick_button.setEnabled(s2)
+        self.match_button.setEnabled(s2 and bool(self._palette))
+        for btn in self._palette_remove_buttons:
+            btn.setEnabled(s2)
+
+        # ---- Stage 3: needs the matched state ----
+        self.stage3_hint.setVisible(not (state is not None and state.matched))
+        if not s3 and self.reposition_button.isChecked():
             self.reposition_button.setChecked(False)  # disarms ring dragging
-        self.detect_count_spin.setEnabled(color_enabled)
-        self.toolheads_spin.setEnabled(color_enabled)
-        self.detect_button.setEnabled(color_enabled)
-        self.pick_button.setEnabled(color_enabled)
-        self.match_button.setEnabled(color_enabled and bool(self._palette))
-
-        self.backing_check.setEnabled(color_enabled)
-        self.ring_check.setEnabled(color_enabled)
+        self.thickness_spin.setEnabled(s3)
+        self.backing_check.setEnabled(s3)
+        self.ring_check.setEnabled(s3)
         self._set_option_widgets_enabled()
-
-        self.height_spin.setEnabled(not self.height_auto.isChecked() and color_enabled)
-        self.width_spin.setEnabled(not self.width_auto.isChecked() and color_enabled)
-        self.thickness_spin.setEnabled(color_enabled)
-        self.template_combo.setEnabled(color_enabled)
+        self.template_combo.setEnabled(s3)
         self.generate_button.setEnabled(
-            color_enabled and bool(self._palette) and self.template_combo.count() > 0
+            s3 and bool(self._palette) and self.template_combo.count() > 0
         )
-        self._recompute_dimensions()
+        self.preview_button.setEnabled(s3)
+
+        self._update_dimension_values()  # _update_ui redraws once, below
+        self._refresh_detail_label()
         if has_mask and flood_state:
             # Sync the tolerance slider to the value recorded in this state
             self._syncing_tolerance = True
@@ -1956,7 +2092,10 @@ class MainWindow(QMainWindow):
         self._show_current()
 
     def _show_current(self) -> None:
-        self._show_image(self._history[self._pos].image)
+        if self.preview_button.isChecked() and self._preview_image is not None:
+            self._show_image(self._preview_image)  # what will actually print
+        else:
+            self._show_image(self._history[self._pos].image)
 
     def _show_image(self, image: QImage) -> None:
         """Render the preview canvas: the keychain scene as it prints.
@@ -2060,6 +2199,9 @@ def main() -> None:
             "uncaught exception:\n%s",
             "".join(traceback.format_exception(exc_type, exc_value, exc_tb)),
         )
+        if log_path is None and sys.stderr is not None:
+            # logging is off (NullHandler): still show the traceback
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
 
     sys.excepthook = _excepthook
 

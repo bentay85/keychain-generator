@@ -17,16 +17,22 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
+import tempfile
 import uuid as uuidlib
 import xml.etree.ElementTree as ET
+import io
+import re
 import zipfile
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 import trimesh
+from PIL import Image, ImageDraw
 from shapely.affinity import affine_transform, translate as shp_translate
 from shapely.geometry import Point, box
-from shapely.ops import orient, unary_union
+from shapely.ops import orient, polygonize, unary_union
 from skimage.measure import label as cc_label
 
 logger = logging.getLogger("keychain_generator.export3mf")
@@ -57,6 +63,32 @@ POLYGON_MICRO_INSET_MM = 1e-6  # micro-inset to break single-point ring contacts
 BED_GAP_MM = 54.0  # virtual spacing between beds (from ref/multi plate.3mf)
 RING_QUAD_SEGS = 64  # quarter-segment resolution of the ring circles
 COARSE_BLOCK_PX = 2  # px per geometry-lattice cell (lattice coarsening)
+# Slicers build every colour region's toolpaths independently, so two meshes
+# that abut exactly still leave a hairline gap in the sliced result (round
+# extrusion-line ends, slice closing / resolution cleanup). Each main-bed
+# colour is therefore grown by this much into its neighbours (clipped to the
+# main-bed footprint, so the outline does not move). Orca assigns overlapping
+# volume to one of the volumes, so nothing is printed twice. 0 disables it.
+OVERLAP_MM = 0.05
+# Shared-edge smoothing of all colour polygons together (shapely
+# coverage_simplify): removes the pixel staircase without opening gaps
+# between colours. The tolerance is this factor times the geometry-lattice
+# cell size (a fixed mm tolerance below the cell size removes nothing from a
+# staircase); 1.5 turns the 1-cell steps into straight diagonals and smooth
+# runs (0.75 left the staircase visible) while moving borders by well under
+# a nozzle width. Needs shapely >= 2.1 (GEOS 3.12); skipped otherwise.
+# 0 disables it.
+SMOOTH_CELL_FACTOR = 1.5
+# Minimum printable feature width = this factor times the nozzle diameter.
+# Orca's Arachne prints single beads somewhat thinner than the nozzle, so a
+# full nozzle width would erase legitimate thin outlines. 0 disables it.
+MIN_FEATURE_NOZZLE_FACTOR = 0.75
+DEFAULT_NOZZLE_MM = 0.4
+THIN_PASSES = 4  # remove_thin_features iterations (reassignment can expose more)
+
+
+class Cancelled(Exception):
+    """Raised from a progress callback to abort an export / preview run."""
 
 
 @dataclass
@@ -101,6 +133,8 @@ class KeychainModel:
     thickness_mm: float
     union_area_mm2: float
     total_volume_mm3: float
+    # top-down RGBA render of the main bed (used for the 3MF thumbnails)
+    thumbnail: np.ndarray | None = None
 
     @property
     def part_count(self) -> int:
@@ -164,27 +198,77 @@ def coarsen_labels(labels: np.ndarray, block_px: int) -> np.ndarray:
     )
 
 
+def _reassign_components(
+    labels: np.ndarray,
+    lab: int,
+    comp_ids: np.ndarray,
+    n: int,
+    chosen: np.ndarray,
+    nkeys: int,
+    transparent_counts: bool,
+) -> tuple[int, int]:
+    """Reassign whole components of colour ``lab`` to a neighbouring label.
+
+    ``comp_ids`` labels the components (ids 1..n), ``chosen`` lists the ids to
+    reassign. Each goes to the label it shares the **longest border** with
+    (counting shared border edges, not per-pixel votes, places streaks that
+    straddle two regions on the correct side; ties resolve to the lowest
+    palette index). With ``transparent_counts`` transparent is a candidate
+    neighbour too (it wins only when its border is strictly longer than any
+    colour's, and the component is then deleted); otherwise transparent is
+    used only when nothing else touches the component. A component with no
+    border at all is left alone. Pixels are reassigned, never duplicated, so
+    the no-gaps / no-overlaps invariant holds. Returns (cells that moved to
+    another colour, cells deleted).
+
+    Everything is vectorised over numpy arrays (per-component full-array
+    scans and per-pixel Python were what stalled the sonic export on a noisy
+    1 MP image), so thousands of components cost milliseconds.
+    """
+    h, w = labels.shape
+    # All pixels of all chosen components, once (row-major); border lengths
+    # per (component, neighbour label) accumulate as one count per touching
+    # pixel pair == border length in lattice units. Key layout:
+    # comp_id * nkeys + (neighbour label + 1).
+    sel = np.isin(comp_ids, chosen)
+    pr, pc = np.nonzero(sel)
+    cid = comp_ids[pr, pc]
+    border = np.zeros((n + 1, nkeys), dtype=np.int64)
+    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        rr, cc = pr + dr, pc + dc
+        inb = (rr >= 0) & (rr < h) & (cc >= 0) & (cc < w)
+        nv = labels[rr[inb], cc[inb]]
+        keep = nv != lab  # same-label neighbours are not borders
+        key = cid[inb][keep] * nkeys + (nv[keep] + 1)
+        border += np.bincount(key, minlength=(n + 1) * nkeys).reshape(n + 1, nkeys)
+    rows = border[chosen].astype(np.float64)
+    if transparent_counts:
+        rows[:, 1:] += 0.5  # opaque wins an exact tie against transparent
+        best = rows.argmax(axis=1) - 1
+    else:
+        best = np.where(rows[:, 1:].any(axis=1), rows[:, 1:].argmax(axis=1), -1)
+    isolated = border[chosen].sum(axis=1) == 0
+    new_lab = np.full(n + 1, lab, dtype=labels.dtype)  # default: unchanged
+    new_lab[chosen] = np.where(isolated, lab, best).astype(labels.dtype)
+    targets = new_lab[cid]
+    labels[pr, pc] = targets
+    moved = int(np.count_nonzero((targets >= 0) & (targets != lab)))
+    deleted = int(np.count_nonzero(targets < 0))
+    return moved, deleted
+
+
 def cleanup_labels(labels: np.ndarray) -> np.ndarray:
     """Absorb tiny same-colour islands into the surrounding colour.
 
     A connected component (4-connected, matching the polygon lattice) with
     fewer than ``max(MIN_COMPONENT_PX, SPECK_FRACTION * opaque pixels)``
     pixels is print noise (anti-aliasing / JPEG-style streaks): its pixels
-    are reassigned to the colour it shares the **longest border** with
-    (counting shared border edges, not per-pixel votes, places streaks that
-    straddle two regions on the correct side; ties resolve to the lowest
-    palette index). A component surrounded only by transparent pixels is
-    deleted instead — those export as loose islands floating on the bed.
-    Pixels are reassigned, never duplicated, so the no-gaps / no-overlaps
-    invariant holds.
-
-    Everything inside the component loop is vectorised over numpy arrays
-    (per-component full-array scans and per-pixel Python were what stalled
-    the sonic export on a noisy 1 MP image), so thousands of specks cost
-    milliseconds.
+    are reassigned to the colour it shares the longest border with (see
+    _reassign_components). A component surrounded only by transparent
+    pixels is deleted instead - those export as loose islands floating on
+    the bed.
     """
     structure = 1  # 4-connectivity, matching the polygon lattice
-    h, w = labels.shape
     opaque = int((labels >= 0).sum())
     min_px = max(MIN_COMPONENT_PX, round(SPECK_FRACTION * opaque))
     # neighbour-label columns: index 0 = transparent (-1), 1.. = labels 0..max
@@ -203,34 +287,12 @@ def cleanup_labels(labels: np.ndarray) -> np.ndarray:
             small = np.flatnonzero((sizes[1:] > 0) & (sizes[1:] < min_px)) + 1
             if small.size == 0:
                 continue
-            # All pixels of all small components, once (row-major); border
-            # lengths per (component, neighbour label) accumulate as one
-            # count per touching pixel pair == border length in lattice
-            # units. Key layout: comp_id * nkeys + (neighbour label + 1).
-            sel = np.isin(comp_ids, small)
-            pr, pc = np.nonzero(sel)
-            cid = comp_ids[pr, pc]
-            border = np.zeros((n + 1, nkeys), dtype=np.int64)
-            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                rr, cc = pr + dr, pc + dc
-                inb = (rr >= 0) & (rr < h) & (cc >= 0) & (cc < w)
-                nv = labels[rr[inb], cc[inb]]
-                keep = nv != lab  # same-component neighbours are not borders
-                key = cid[inb][keep] * nkeys + (nv[keep] + 1)
-                border += np.bincount(key, minlength=(n + 1) * nkeys).reshape(
-                    n + 1, nkeys
-                )
-            # per-component winning neighbour colour (-1 = only transparent)
-            rows = border[small, 1:]
-            new_lab = np.full(n + 1, -1, dtype=labels.dtype)
-            new_lab[small] = np.where(
-                rows.any(axis=1), rows.argmax(axis=1), -1
-            ).astype(labels.dtype)
-            targets = new_lab[cid]
-            labels[pr, pc] = targets
-            deleted_total += int(np.count_nonzero(targets < 0))
-            absorbed_total += int(np.count_nonzero(targets >= 0))
-            changed += int(targets.size)
+            moved, deleted = _reassign_components(
+                labels, lab, comp_ids, n, small, nkeys, transparent_counts=False
+            )
+            absorbed_total += moved
+            deleted_total += deleted
+            changed += moved + deleted
         if changed == 0:
             break
     if absorbed_total or deleted_total:
@@ -243,6 +305,170 @@ def cleanup_labels(labels: np.ndarray) -> np.ndarray:
             opaque,
         )
     return labels
+
+
+def remove_thin_features(
+    labels: np.ndarray,
+    min_feature_cells: float,
+    progress_cb=None,
+) -> tuple[np.ndarray, dict]:
+    """Merge parts of a colour that are narrower than the printable minimum.
+
+    For every colour a morphological opening with a square structuring
+    element ``round(min_feature_cells)`` cells wide keeps what is at least
+    that wide; the rest is "thin" (a 1-cell outline, a hairline, a sliver
+    poking out of the silhouette). Each connected thin piece is reassigned,
+    as a whole, to the neighbouring label it shares the longest border with;
+    transparent counts as a neighbour, so slivers sticking out of the
+    silhouette are deleted. Cells are reassigned, never duplicated (no gaps
+    or overlaps). A few passes run until nothing changes. ``min_feature_cells``
+    below 2 (or 0) disables the step.
+
+    Returns (labels, stats) with stats = {"cells": cells changed, "features":
+    thin pieces handled, "deleted": cells made transparent}. ``labels`` is
+    modified in place and also returned.
+    """
+    from scipy import ndimage
+
+    stats = {"cells": 0, "features": 0, "deleted": 0}
+    size = int(round(min_feature_cells))
+    if min_feature_cells <= 0 or size < 2:
+        return labels, stats
+    structure = np.ones((size, size), dtype=bool)
+    nkeys = int(labels.max()) + 2
+    for pas in range(THIN_PASSES):
+        changed = 0
+        for lab in sorted(int(v) for v in np.unique(labels) if v >= 0):
+            mask = labels == lab
+            # pad so the opening does not eat a colour at the image frame
+            opened = ndimage.binary_opening(
+                np.pad(mask, size, mode="edge"), structure=structure
+            )[size:-size, size:-size]
+            thin = mask & ~opened
+            if not thin.any():
+                continue
+            comp_ids, n = cc_label(thin, connectivity=1, return_num=True)
+            chosen = np.arange(1, n + 1)
+            moved, deleted = _reassign_components(
+                labels, lab, comp_ids, n, chosen, nkeys, transparent_counts=True
+            )
+            changed += moved + deleted
+            stats["cells"] += moved + deleted
+            stats["deleted"] += deleted
+            stats["features"] += n if (moved + deleted) else 0
+            if progress_cb is not None:
+                progress_cb(pas, THIN_PASSES, "thin")
+        if changed == 0:
+            break
+    if stats["cells"]:
+        logger.info(
+            "export3mf: thin-feature removal (min %.2f cells): %d piece(s), "
+            "%d cell(s) merged, %d deleted",
+            min_feature_cells,
+            stats["features"],
+            stats["cells"],
+            stats["deleted"],
+        )
+    return labels, stats
+
+
+def prepare_labels(
+    rgba: np.ndarray,
+    palette: list[tuple[int, int, int]],
+    cell_mm: float,
+    min_feature_mm: float,
+    progress_cb=None,
+) -> tuple[np.ndarray, dict]:
+    """The shared label pipeline: label grid -> lattice coarsening -> speck
+    cleanup -> thin-feature removal. Both build_model and the print preview
+    use it, so the preview shows exactly what the export prints.
+
+    ``cell_mm`` is the size of one geometry-lattice cell, ``min_feature_mm``
+    the narrowest printable feature (0 disables the thin-feature step).
+    progress_cb(done, total=100, stage) may raise Cancelled to abort.
+    Returns (labels, stats): stats has "counts" (cells per palette colour),
+    "thin_features", "thin_cells", "min_feature_cells".
+    """
+
+    def tick(frac: float, stage: str) -> None:
+        if progress_cb is not None:
+            progress_cb(int(100 * frac), 100, stage)
+
+    tick(0.0, "labels")
+    labels = label_grid(
+        rgba,
+        palette,
+        lambda d, t: tick(0.40 * d / max(1, t), "labels"),
+    )
+    tick(0.40, "coarsen")
+    labels = coarsen_labels(labels, COARSE_BLOCK_PX)
+    tick(0.45, "cleanup")
+    labels = cleanup_labels(labels)
+    tick(0.75, "thin")
+    min_cells = min_feature_mm / cell_mm if cell_mm > 0 else 0.0
+    labels, thin = remove_thin_features(
+        labels,
+        min_cells,
+        lambda d, t, s: tick(0.75 + 0.25 * (d + 1) / t, "thin"),
+    )
+    tick(1.0, "thin")
+    counts = [int(np.count_nonzero(labels == i)) for i in range(len(palette))]
+    stats = {
+        "counts": counts,
+        "thin_features": thin["features"],
+        "thin_cells": thin["cells"],
+        "min_feature_cells": min_cells,
+    }
+    return labels, stats
+
+
+def rank_main_bed(counts: list[int], toolheads: int) -> list[int]:
+    """Palette indices printed on the main bed: when the palette is larger
+    than the toolhead count, the ``toolheads`` colours with the most cells;
+    otherwise every colour in use. Sorted ascending."""
+    used = [i for i, c in enumerate(counts) if c > 0]
+    if len(counts) > toolheads:
+        return sorted(sorted(used, key=lambda i: -counts[i])[:toolheads])
+    return list(used)
+
+
+def accessory_colour_indices(counts: list[int], toolheads: int) -> list[int]:
+    """Palette colours a ring / backing may use without needing more
+    toolheads than the printer has: all of them when the palette fits the
+    toolheads, else only the main-bed colours."""
+    if len(counts) <= toolheads:
+        return list(range(len(counts)))
+    return rank_main_bed(counts, toolheads)
+
+
+def min_feature_for(nozzle_mm: float) -> float:
+    return MIN_FEATURE_NOZZLE_FACTOR * nozzle_mm
+
+
+def lattice_cell_mm(rgba_shape, width_mm: float, height_mm: float) -> float:
+    h_px, w_px = rgba_shape[:2]
+    return COARSE_BLOCK_PX * max(width_mm / w_px, height_mm / h_px)
+
+
+def main_bed_indices(
+    rgba: np.ndarray,
+    palette: list[tuple[int, int, int]],
+    toolheads: int,
+    width_mm: float,
+    height_mm: float,
+    nozzle_mm: float = DEFAULT_NOZZLE_MM,
+    progress_cb=None,
+) -> list[int]:
+    """Palette indices on the main bed, computed with exactly the label
+    pipeline and ranking build_model uses."""
+    _labels, stats = prepare_labels(
+        rgba,
+        palette,
+        lattice_cell_mm(rgba.shape, width_mm, height_mm),
+        min_feature_for(nozzle_mm),
+        progress_cb,
+    )
+    return rank_main_bed(stats["counts"], toolheads)
 
 
 def _label_polygons(
@@ -413,6 +639,116 @@ def _concat(solids: list[trimesh.Trimesh]) -> trimesh.Trimesh:
     return solids[0] if len(solids) == 1 else trimesh.util.concatenate(solids)
 
 
+def _poly_geoms(geom) -> list:
+    """Every polygon inside a geometry (drops point/line debris left by
+    intersections)."""
+    if geom.is_empty:
+        return []
+    if geom.geom_type == "Polygon":
+        return [geom]
+    if geom.geom_type in ("MultiPolygon", "GeometryCollection"):
+        out: list = []
+        for g in geom.geoms:
+            out.extend(_poly_geoms(g))
+        return out
+    return []
+
+
+def _clean_area(polys):
+    """Union of polygons, collinear vertices dropped, rings oriented."""
+    merged = unary_union(polys)
+    if merged.is_empty:
+        return merged
+    return orient(merged.simplify(0.0, preserve_topology=True))
+
+
+def _node_coverage(label_union: dict) -> dict:
+    """Re-node all colour polygons against each other.
+
+    ``simplify(0)`` drops collinear vertices, so two neighbouring colours no
+    longer share vertices where their border meets a third region, and
+    shapely rejects the set as a coverage. Noding the shared linework once
+    and rebuilding every colour from the resulting faces gives matching
+    vertices on both sides of every border (no geometry changes).
+    """
+    keys = list(label_union)
+    lines = unary_union([label_union[k].boundary for k in keys])
+    faces = list(polygonize(lines))
+    points = shapely.point_on_surface(faces)
+    buckets: dict = {k: [] for k in keys}
+    for face, pt in zip(faces, points):
+        for k in keys:
+            if label_union[k].covers(pt):
+                buckets[k].append(face)
+                break
+    return {k: unary_union(v) for k, v in buckets.items() if v}
+
+
+def _smooth_coverage(label_union: dict, cell_mm: float) -> dict:
+    """Smooth all colour polygons together so shared borders stay identical.
+
+    Uses shapely.coverage_simplify (a topology-aware simplification of a
+    polygonal coverage: neighbouring colours keep exactly matching edges,
+    so no gaps or overlaps appear). Falls back to the unsmoothed polygons
+    when the function is unavailable, the result is not a valid coverage,
+    or a colour collapses to nothing.
+    """
+    tol = SMOOTH_CELL_FACTOR * cell_mm
+    if tol <= 0 or not label_union:
+        return label_union
+    simplify_fn = getattr(shapely, "coverage_simplify", None)
+    valid_fn = getattr(shapely, "coverage_is_valid", None)
+    if simplify_fn is None:
+        logger.info(
+            "export3mf: shapely %s has no coverage_simplify (needs >= 2.1), "
+            "edge smoothing skipped",
+            shapely.__version__,
+        )
+        return label_union
+    before = sum(g.area for g in label_union.values())
+    try:
+        noded = _node_coverage(label_union)
+        if set(noded) != set(label_union) or abs(
+            sum(g.area for g in noded.values()) - before
+        ) > max(1e-6, 1e-9 * before):
+            raise ValueError("noding changed the colour areas")
+        keys = list(noded)
+        if valid_fn is not None and not bool(np.all(valid_fn([noded[k] for k in keys]))):
+            raise ValueError("colour polygons are not a valid coverage")
+        out = list(simplify_fn([noded[k] for k in keys], tol))
+        if any(g.is_empty or g.geom_type not in ("Polygon", "MultiPolygon") for g in out):
+            raise ValueError("a colour collapsed during smoothing")
+        if valid_fn is not None and not bool(np.all(valid_fn(out))):
+            raise ValueError("smoothed polygons are not a valid coverage")
+    except Exception as exc:
+        logger.warning("export3mf: edge smoothing skipped (%s)", exc)
+        return label_union
+    smoothed = {k: orient(g.simplify(0.0, preserve_topology=True)) for k, g in zip(keys, out)}
+    n_before = sum(len(p.exterior.coords) for k in keys for p in _geoms(noded[k]))
+    n_after = sum(len(p.exterior.coords) for k in keys for p in _geoms(smoothed[k]))
+    logger.info(
+        "export3mf: edge smoothing (tol %.3f mm): exterior vertices %d -> %d, "
+        "total area %.2f -> %.2f mm2",
+        tol,
+        n_before,
+        n_after,
+        before,
+        sum(g.area for g in smoothed.values()),
+    )
+    return smoothed
+
+
+def _grow_colour(geom, clip):
+    """Grow a colour polygon by OVERLAP_MM, clipped to the footprint ``clip``
+    (the silhouette itself never moves; only the borders between colours
+    overlap)."""
+    grown = geom.buffer(OVERLAP_MM, quad_segs=2).intersection(clip)
+    polys = _poly_geoms(grown)
+    if not polys:
+        return geom
+    return _clean_area(polys)
+
+
 def _check_mesh(name: str, mesh: trimesh.Trimesh, area_mm2: float, thickness_mm: float) -> None:
     """Per-mesh verification: watertight and volume == polygon area x thickness."""
     if not mesh.is_watertight:
@@ -435,6 +771,7 @@ def build_model(
     ring: RingOptions | None = None,
     backing: BackingOptions | None = None,
     progress_cb=None,
+    nozzle_mm: float = DEFAULT_NOZZLE_MM,
 ) -> KeychainModel:
     """Build the extruded meshes in millimetres, split into beds.
 
@@ -451,26 +788,46 @@ def build_model(
       ring spans the full keychain height (artwork thickness plus backing
       thickness when a backing is used).
 
-    progress_cb(stage_done, stage_total, stage_name) reports coarse progress.
-    Raises ValueError on empty input / hidden ring; RuntimeError on failed
-    watertight or volume-consistency checks.
+    Features narrower than MIN_FEATURE_NOZZLE_FACTOR * ``nozzle_mm`` are
+    merged into their neighbours first (prepare_labels).
+
+    progress_cb(done, total, stage) reports progress (total is always 100);
+    it may raise Cancelled, which propagates. Raises ValueError on empty
+    input / hidden ring / a ring or backing colour that would need more
+    toolheads than the printer has; RuntimeError on failed watertight or
+    volume-consistency checks.
     """
     h_px, w_px = rgba.shape[:2]
-    labels = cleanup_labels(coarsen_labels(label_grid(rgba, palette), COARSE_BLOCK_PX))
     sx = width_mm / w_px
     sy = height_mm / h_px
 
-    counts = [int(np.count_nonzero(labels == i)) for i in range(len(palette))]
+    def _p(frac: float, stage: str) -> None:
+        if progress_cb is not None:
+            progress_cb(int(100 * frac), 100, stage)
+
+    labels, lstats = prepare_labels(
+        rgba,
+        palette,
+        lattice_cell_mm(rgba.shape, width_mm, height_mm),
+        min_feature_for(nozzle_mm),
+        lambda d, t, s: _p(0.4 * d / t, s),
+    )
+    counts = lstats["counts"]
     used = [i for i, c in enumerate(counts) if c > 0]
     if not used:
         raise ValueError("no visible pixels match the palette")
 
     # bed split: main piece keeps the most-used colours up to the toolhead
     # count; the rest become separate pieces (one colour per extra bed)
-    if len(palette) > toolheads:
-        main_idx = sorted(sorted(used, key=lambda i: -counts[i])[:toolheads])
-    else:
-        main_idx = list(used)
+    main_idx = rank_main_bed(counts, toolheads)
+    allowed = set(accessory_colour_indices(counts, toolheads))
+    for what, opt in (("backing", backing), ("key ring", ring)):
+        if opt is not None and opt.color_idx not in allowed:
+            raise ValueError(
+                f"the {what} colour is not one of the {toolheads} colours on "
+                "the main bed - pick one of the most used colours, or raise "
+                "the toolheads to use"
+            )
     extra_idx = [i for i in used if i not in set(main_idx)]
     if extra_idx:
         logger.info(
@@ -484,7 +841,8 @@ def build_model(
 
     # merged mm polygon union per used colour label
     label_union: dict[int, object] = {}
-    for idx in used:
+    for n_done, idx in enumerate(used):
+        _p(0.4 + 0.15 * n_done / len(used), "polygons")
         polys = _label_polygons(
             labels, idx, cell_px=COARSE_BLOCK_PX, clip_px=(w_px, h_px)
         )
@@ -508,6 +866,12 @@ def build_model(
             merged.area,
         )
 
+    # smooth the staircase on all colours at once (shared edges stay shared)
+    _p(0.55, "smooth")
+    label_union = _smooth_coverage(
+        label_union, COARSE_BLOCK_PX * max(sx, sy)
+    )
+
     all_polys = [p for u in label_union.values() for p in _geoms(u)]
     mask_union = unary_union(all_polys)  # the rembg-mask silhouette in mm
     main_union = unary_union([label_union[i] for i in main_idx if i in label_union])
@@ -525,8 +889,34 @@ def build_model(
     main_parts: list[tuple[int, str, trimesh.Trimesh]] = []
     main_area_adjust = 0.0
     done = 0
+    # Grow every main-bed colour slightly into its neighbours so the sliced
+    # toolpaths overlap instead of leaving a hairline gap at each border.
+    if OVERLAP_MM > 0 and len(main_idx) > 1:
+        grown = {
+            i: _grow_colour(label_union[i], main_union)
+            for i in main_idx
+            if i in label_union
+        }
+    else:
+        grown = {i: label_union[i] for i in main_idx if i in label_union}
+    # the grown colours must still cover exactly the main footprint
+    footprint_err = main_union.symmetric_difference(
+        unary_union(list(grown.values()))
+    ).area
+    if footprint_err > max(1e-4, 1e-6 * main_union.area):
+        raise RuntimeError(
+            f"grown colours differ from the footprint by {footprint_err:.6f} mm2"
+        )
+    if OVERLAP_MM > 0 and len(main_idx) > 1:
+        logger.info(
+            "export3mf: colours grown by %.3f mm into neighbours (footprint "
+            "error %.2e mm2)",
+            OVERLAP_MM,
+            footprint_err,
+        )
+
     for idx in main_idx:
-        merged = label_union.get(idx)
+        merged = grown.get(idx)
         if merged is None:
             continue
         solids, adj = _extrude_at(_geoms(merged), thickness_mm, idx, z_col)
@@ -538,19 +928,26 @@ def build_model(
         mesh = _concat(solids)
         _check_mesh(f"color_{idx + 1}", mesh, merged.area + adj, thickness_mm)
         main_parts.append((idx, f"color_{idx + 1}", mesh))
-        if progress_cb is not None:
-            progress_cb(done, len(used) + 2, "extrude")
+        _p(0.6 + 0.3 * done / (len(used) + 1), "extrude")
     if not main_parts:
         raise ValueError("the main piece has no geometry")
 
-    # colours on the main bed must tile the main footprint with no gaps
+    # colours on the main bed must cover the main footprint with no gaps; the
+    # deliberate border overlap makes the summed volume slightly LARGER than
+    # the footprint, so only the lower bound is checked here (the footprint
+    # coverage itself was verified on the polygons above)
     main_color_volume = sum(m.volume for _, n, m in main_parts)
     expected_main = (main_union.area + main_area_adjust) * thickness_mm
-    if abs(main_color_volume - expected_main) > max(1e-6, 1e-6 * expected_main):
+    if main_color_volume < expected_main * (1.0 - 1e-4) - 1e-6:
         raise RuntimeError(
-            f"main-bed volume {main_color_volume:.4f} mm3 != footprint union "
-            f"{expected_main:.4f} mm3 (gaps or overlaps)"
+            f"main-bed volume {main_color_volume:.4f} mm3 < footprint union "
+            f"{expected_main:.4f} mm3 (gaps)"
         )
+    logger.info(
+        "export3mf: colour overlap volume %.3f mm3 (%.2f%% of the footprint)",
+        main_color_volume - expected_main,
+        100.0 * (main_color_volume - expected_main) / max(expected_main, 1e-9),
+    )
 
     # ---- centre the main piece on the origin (XY from colours only, so the
     # ring/backing never shift the artwork; base stays at its own z) ----
@@ -585,8 +982,12 @@ def build_model(
         inner = Point(rx, ry).buffer(ring.inner_d_mm / 2.0, quad_segs=RING_QUAD_SEGS)
         # crop the ring where it intersects the image: only the outer part
         # remains; the inner hole is empty (transparent) by construction
-        ring_poly = orient(outer.difference(inner).difference(mask_union))
-        if ring_poly.is_empty or ring_poly.area <= 0.0:
+        # (the artwork is shrunk by OVERLAP_MM first, so the ring tucks under
+        # the artwork edge instead of just touching it - no hairline gap)
+        tuck = mask_union.buffer(-OVERLAP_MM) if OVERLAP_MM > 0 else mask_union
+        ring_polys = _poly_geoms(outer.difference(inner).difference(tuck))
+        ring_poly = _clean_area(ring_polys) if ring_polys else None
+        if ring_poly is None or ring_poly.is_empty or ring_poly.area <= 0.0:
             raise ValueError(
                 "the key ring is fully covered by the image - reposition it "
                 "so part of it sticks out"
@@ -612,14 +1013,16 @@ def build_model(
             ry,
             ring_area,
         )
-        if progress_cb is not None:
-            progress_cb(done + 1, len(used) + 2, "extrude")
 
+    _p(0.9, "extrude")
     pieces: list[Piece] = [Piece(bed=0, parts=main_parts)]
 
     # ---- extra colours: one object per colour, one bed per object ----
-    for k, idx in enumerate(extra_idx):
-        merged = label_union[idx]
+    for idx in extra_idx:
+        _p(0.9, "extrude")
+        merged = label_union.get(idx)
+        if merged is None:
+            continue
         solids, adj = _extrude_all(_geoms(merged), thickness_mm, idx)
         if not solids:
             logger.warning("export3mf: colour %d produced no solids", idx + 1)
@@ -630,7 +1033,11 @@ def build_model(
         mesh.apply_translation(
             (-(b[0][0] + b[1][0]) / 2.0, -(b[0][1] + b[1][1]) / 2.0, 0.0)
         )
-        pieces.append(Piece(bed=k + 1, parts=[(idx, f"color_{idx + 1}", mesh)]))
+        # bed = next free bed (not k + 1): a skipped colour must not leave a
+        # gap, the plate blocks are indexed by bed number
+        pieces.append(
+            Piece(bed=len(pieces), parts=[(idx, f"color_{idx + 1}", mesh)])
+        )
 
     total_volume = sum(m.volume for pc in pieces for (_i, _n, m) in pc.parts)
     logger.info(
@@ -642,6 +1049,16 @@ def build_model(
         total_volume,
     )
 
+    thumbnail = _render_top_view(
+        labels,
+        palette,
+        main_idx,
+        (w_px, h_px),
+        width_mm,
+        height_mm,
+        (ring, palette[ring.color_idx]) if ring is not None else None,
+    )
+    _p(1.0, "done")
     return KeychainModel(
         pieces=pieces,
         width_mm=width_mm,
@@ -649,7 +1066,99 @@ def build_model(
         thickness_mm=thickness_mm,
         union_area_mm2=mask_union.area,
         total_volume_mm3=total_volume,
+        thumbnail=thumbnail,
     )
+
+
+# ---------------- thumbnails ----------------
+
+THUMB_MAX_PX = 512  # longest side of the top-view render
+THUMB_MARGIN = 0.06  # fraction of the thumbnail left empty on each side
+# colour thumbnails Orca stores in the project (pick_N.png is an object-id
+# map and is left alone)
+_THUMB_RE = re.compile(
+    r"^(Metadata/(plate|plate_no_light|top)_\d+(_small)?\.png"
+    r"|Auxiliaries/\.thumbnails/.*\.png)$"
+)
+
+
+def _render_top_view(
+    labels: np.ndarray,
+    palette,
+    main_idx: list[int],
+    size_px: tuple[int, int],
+    width_mm: float,
+    height_mm: float,
+    ring_info,
+) -> np.ndarray:
+    """Top-down RGBA render of the main bed: the prepared colour labels (the
+    backing silhouette is the same footprint, hidden under them) plus the key
+    ring, transparent elsewhere. Longest side THUMB_MAX_PX pixels."""
+    w_px, h_px = size_px
+    x0, y0, x1, y1 = 0.0, 0.0, width_mm, height_mm
+    if ring_info is not None:
+        ring, _rgb = ring_info
+        cx, cy, r = ring.fx * width_mm, ring.fy * height_mm, ring.outer_d_mm / 2.0
+        x0, y0 = min(x0, cx - r), min(y0, cy - r)
+        x1, y1 = max(x1, cx + r), max(y1, cy + r)
+    scale = THUMB_MAX_PX / max(x1 - x0, y1 - y0)
+    cw, ch = max(1, round((x1 - x0) * scale)), max(1, round((y1 - y0) * scale))
+    canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if ring_info is not None:
+        ring, rgb = ring_info
+        cx = (ring.fx * width_mm - x0) * scale
+        cy = (ring.fy * height_mm - y0) * scale
+        mask = Image.new("L", (cw, ch), 0)
+        d = ImageDraw.Draw(mask)
+        ro, ri = ring.outer_d_mm / 2.0 * scale, ring.inner_d_mm / 2.0 * scale
+        d.ellipse((cx - ro, cy - ro, cx + ro, cy + ro), fill=255)
+        d.ellipse((cx - ri, cy - ri, cx + ri, cy + ri), fill=0)
+        canvas.paste(Image.new("RGBA", (cw, ch), (*rgb, 255)), mask=mask)
+    cells_h = -(-h_px // COARSE_BLOCK_PX)
+    cells_w = -(-w_px // COARSE_BLOCK_PX)
+    lab = labels[:cells_h, :cells_w]
+    lut = np.zeros((len(palette) + 1, 4), np.uint8)
+    for i in main_idx:
+        lut[i + 1] = (*palette[i], 255)
+    art = Image.fromarray(lut[lab.astype(np.int64) + 1], "RGBA")
+    aw, ah = max(1, round(width_mm * scale)), max(1, round(height_mm * scale))
+    art = art.resize((aw, ah), Image.Resampling.NEAREST)
+    layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    layer.paste(art, (round(-x0 * scale), round(-y0 * scale)))
+    return np.asarray(Image.alpha_composite(canvas, layer))
+
+
+def _fit_thumbnail(top: np.ndarray, size: tuple[int, int]) -> bytes:
+    """PNG bytes of the top view fitted into a transparent canvas of
+    ``size`` = (w, h) with a small margin."""
+    w, h = size
+    img = Image.fromarray(top, "RGBA")
+    k = min(w * (1 - 2 * THUMB_MARGIN) / img.width, h * (1 - 2 * THUMB_MARGIN) / img.height)
+    tw, th = max(1, round(img.width * k)), max(1, round(img.height * k))
+    img = img.resize((tw, th), Image.Resampling.LANCZOS)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out.paste(img, ((w - tw) // 2, (h - th) // 2))
+    buf = io.BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _thumbnail_replacements(payload: dict, model: KeychainModel) -> dict[str, bytes]:
+    """New bytes for every colour thumbnail the template carries, each at
+    the pixel size of the image it replaces."""
+    out: dict[str, bytes] = {}
+    if model.thumbnail is None:
+        return out
+    for name, data in payload.items():
+        if not _THUMB_RE.match(name):
+            continue
+        try:
+            size = Image.open(io.BytesIO(data)).size
+        except Exception:
+            logger.warning("export3mf: thumbnail %s is not a readable image, kept", name)
+            continue
+        out[name] = _fit_thumbnail(model.thumbnail, size)
+    return out
 
 
 # ---------------- 3MF project zip surgery ----------------
@@ -765,14 +1274,8 @@ def _model_xml(
 
     Returns (main_model_bytes, submodel_bytes, logical object ids per piece).
     """
-    all_parts = [(pc, part) for pc in model.pieces for part in pc.parts]
+    all_parts = [(pi, part) for pi, pc in enumerate(model.pieces) for part in pc.parts]
     n_vol = len(all_parts)
-    # volume ids per piece, in all_parts order
-    vol_ids: list[list[str]] = []
-    offset = 0
-    for pc in model.pieces:
-        vol_ids.append([str(1 + i) for i in range(offset, offset + len(pc.parts))])
-        offset += len(pc.parts)
 
     M = f"{{{_NS_MODEL}}}"
     P = f"{{{_NS_P}}}"
@@ -789,12 +1292,10 @@ def _model_xml(
     ver = ET.SubElement(sub, f"{M}metadata", {"name": "Snapmaker_Orca:3mfVersion"})
     ver.text = "1"
     sub_res = ET.SubElement(sub, f"{M}resources")
-    vol_ids: list[list[str]] = []  # volume ids per piece
-    for pc in model.pieces:
-        vol_ids.append([])
-    for i, (pc, (_idx, _name, mesh)) in enumerate(all_parts):
+    vol_ids: list[list[str]] = [[] for _ in model.pieces]  # volume ids per piece
+    for i, (pi, (_idx, _name, mesh)) in enumerate(all_parts):
         vid = str(1 + i)
-        vol_ids[model.pieces.index(pc)].append(vid)
+        vol_ids[pi].append(vid)
         obj = ET.SubElement(
             sub_res,
             f"{M}object",
@@ -1010,8 +1511,15 @@ def _parts_xml(
     return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
 
 
-def write_3mf(template_path, out_path, model: KeychainModel, palette) -> None:
-    """Write the output 3MF from the template, replacing/adding five entries."""
+def write_3mf(template_path, out_path, model: KeychainModel, palette, progress_cb=None) -> None:
+    """Write the output 3MF from the template, replacing/adding five entries
+    and the colour thumbnails. progress_cb(done, total=100, stage) may raise
+    Cancelled; no partial file is left behind in that case."""
+
+    def _p(done: int, stage: str) -> None:
+        if progress_cb is not None:
+            progress_cb(done, 100, stage)
+
     with zipfile.ZipFile(template_path) as zin:
         infos = zin.infolist()
         payload = {info.filename: zin.read(info.filename) for info in infos}
@@ -1042,10 +1550,38 @@ def write_3mf(template_path, out_path, model: KeychainModel, palette) -> None:
         PROJECT_ENTRY: project_new.encode("utf-8", "surrogateescape"),
     }
     extras = {SUBMODEL_ENTRY: submodel_bytes, SUBMODEL_RELS_ENTRY: _rels_xml()}
+    thumbs = _thumbnail_replacements(payload, model)
+    replacements.update(thumbs)
+    thumb_sizes = {n: Image.open(io.BytesIO(b)).size for n, b in thumbs.items()}
 
+    # Written to a temporary file beside the target and verified first, then
+    # moved into place: a failed write/verification never leaves a broken
+    # 3MF behind or destroys a previously saved one.
+    out_path = os.fspath(out_path)
+    fd, tmp_path = tempfile.mkstemp(
+        suffix=".3mf.tmp", dir=os.path.dirname(os.path.abspath(out_path))
+    )
+    os.close(fd)
+    try:
+        _p(10, "write")
+        _write_zip(tmp_path, infos, payload, replacements, extras)
+        _p(70, "verify")
+        _verify(tmp_path, palette, model.part_count, len(model.pieces), thumb_sizes)
+        _p(95, "save")
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+    logger.info("export3mf: saved %s", out_path)
+
+
+def _write_zip(path, infos, payload, replacements, extras) -> None:
     # Same entry order and per-entry compression as the template; the two new
     # sub-model entries go right after 3D/3dmodel.model (as Orca orders them).
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zout:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in infos:
             data = replacements.get(info.filename, payload[info.filename])
             new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
@@ -1059,10 +1595,8 @@ def write_3mf(template_path, out_path, model: KeychainModel, palette) -> None:
                     ni.external_attr = info.external_attr
                     zout.writestr(ni, extras[name])
 
-    _verify(out_path, palette, model.part_count, len(model.pieces))
 
-
-def _verify(out_path, palette, n_parts: int, n_beds: int) -> None:
+def _verify(out_path, palette, n_parts: int, n_beds: int, thumb_sizes=None) -> None:
     """Post-write checks (REQUIREMENTS.md §8 step 11)."""
     with zipfile.ZipFile(out_path) as zf:
         names = zf.namelist()
@@ -1071,6 +1605,17 @@ def _verify(out_path, palette, n_parts: int, n_beds: int) -> None:
         rels_bytes = zf.read(SUBMODEL_RELS_ENTRY)
         parts_bytes = zf.read(PARTS_ENTRY)
         project_bytes = zf.read(PROJECT_ENTRY)
+        thumb_data = {n: zf.read(n) for n in (thumb_sizes or {})}
+    for name, size in (thumb_sizes or {}).items():
+        try:
+            img = Image.open(io.BytesIO(thumb_data[name]))
+            img.verify()
+        except Exception as exc:
+            raise RuntimeError(f"thumbnail {name} is not a valid PNG: {exc}") from exc
+        if img.format != "PNG" or img.size != tuple(size):
+            raise RuntimeError(
+                f"thumbnail {name} is {img.format} {img.size}, expected PNG {tuple(size)}"
+            )
     for blob in (model_bytes, sub_bytes, rels_bytes, parts_bytes):
         ET.fromstring(blob)
     project = json.loads(project_bytes.decode("utf-8", "surrogateescape"))

@@ -12,12 +12,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-if getattr(sys, "frozen", False):
-    # PyInstaller exe: logs go next to the executable
-    LOG_DIR = Path(sys.executable).resolve().parent / "logs"
-else:
-    # <project root>/logs
-    LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
+# <project root>/logs, or logs/ beside the .exe when compiled (see paths.py)
+from .paths import LOG_DIR
 
 
 def setup_logging(enabled: bool) -> Path | None:
@@ -31,12 +27,12 @@ def setup_logging(enabled: bool) -> Path | None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}.log"
 
+    handlers: list[logging.Handler] = [logging.FileHandler(log_path, encoding="utf-8")]
+    if sys.stderr is not None:  # a windowed (no-console) exe has no stderr
+        handlers.append(logging.StreamHandler())  # mirror to console
     logging.basicConfig(
         level=logging.DEBUG,
         format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
-        handlers=[
-            logging.FileHandler(log_path, encoding="utf-8"),
-            logging.StreamHandler(),  # mirror to console for live debugging
-        ],
+        handlers=handlers,
     )
     return log_path

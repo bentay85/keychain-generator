@@ -15,6 +15,7 @@ dependencies = [
     "rembg>=2.0.88",
     "scikit-image>=0.26.0",
     "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
     "shapely>=2.2.0",
     "trimesh>=5.2.2",
 ]
@@ -25,3 +26,12 @@ keychain-generator = "keychain_generator.app:main"
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "nuitka>=4.4.1",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

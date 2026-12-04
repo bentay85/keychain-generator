@@ -12,6 +12,9 @@ wheels/
 # Run artifacts (see AGENTS.md directory layout)
 logs/
 output/
+# 3MF projects saved to the project root by Generate and Save
+/*.3mf
+*.3mf.tmp
 
 # Reference templates: only the default template project is tracked
 ref/*
@@ -25,3 +28,17 @@ run_gui.bat
 
 # Built executables + distribution folder (see bin/)
 bin/
+
+# Claude Code local settings and state
+.claude/
+
+# Images and 3MF files saved or dropped in the project root (not source)
+/*.3mf
+/*.jpg
+/*.jpeg
+/*.png
+/*.bmp
+/*.gif
+/*.webp
+/*.tif
+/*.tiff

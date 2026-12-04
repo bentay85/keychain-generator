@@ -11,7 +11,6 @@ logger = logging.getLogger("keychain_generator.export3mf")
 from .export_constants import (
     CHUNK,
     COARSE_BLOCK_PX,
-    DEFAULT_NOZZLE_MM,
     MIN_COMPONENT_PX,
     MIN_FEATURE_NOZZLE_FACTOR,
     SPECK_FRACTION,
@@ -300,25 +299,6 @@ def prepare_labels(
     return labels, stats
 
 
-def rank_main_bed(counts: list[int], toolheads: int) -> list[int]:
-    """Palette indices printed on the main bed: when the palette is larger
-    than the toolhead count, the ``toolheads`` colours with the most cells;
-    otherwise every colour in use. Sorted ascending."""
-    used = [i for i, c in enumerate(counts) if c > 0]
-    if len(counts) > toolheads:
-        return sorted(sorted(used, key=lambda i: -counts[i])[:toolheads])
-    return list(used)
-
-
-def accessory_colour_indices(counts: list[int], toolheads: int) -> list[int]:
-    """Palette colours a ring / backing may use without needing more
-    toolheads than the printer has: all of them when the palette fits the
-    toolheads, else only the main-bed colours."""
-    if len(counts) <= toolheads:
-        return list(range(len(counts)))
-    return rank_main_bed(counts, toolheads)
-
-
 def min_feature_for(nozzle_mm: float) -> float:
     return MIN_FEATURE_NOZZLE_FACTOR * nozzle_mm
 
@@ -328,22 +308,8 @@ def lattice_cell_mm(rgba_shape, width_mm: float, height_mm: float) -> float:
     return COARSE_BLOCK_PX * max(width_mm / w_px, height_mm / h_px)
 
 
-def main_bed_indices(
-    rgba: np.ndarray,
-    palette: list[tuple[int, int, int]],
-    toolheads: int,
-    width_mm: float,
-    height_mm: float,
-    nozzle_mm: float = DEFAULT_NOZZLE_MM,
-    progress_cb=None,
-) -> list[int]:
-    """Palette indices on the main bed, computed with exactly the label
-    pipeline and ranking build_model uses."""
-    _labels, stats = prepare_labels(
-        rgba,
-        palette,
-        lattice_cell_mm(rgba.shape, width_mm, height_mm),
-        min_feature_for(nozzle_mm),
-        progress_cb,
-    )
-    return rank_main_bed(stats["counts"], toolheads)
+def main_bed_colours(n_colours: int, toolheads: int) -> list[int]:
+    """Palette indices printed on the main bed: the first ``toolheads``
+    colours in palette order. Every further colour prints on its own extra
+    bed. A main-bed colour with no pixels simply produces no geometry."""
+    return list(range(min(n_colours, toolheads)))

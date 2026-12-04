@@ -38,8 +38,9 @@ from .export_xml import (
 # ref/Cubes.3mf and ref/multi plate.3mf, saved by Snapmaker_Orca-2.4.1):
 #   - 3D/3dmodel.model: one logical object per bed with <components> whose
 #     <component p:path objectid p:UUID> point into the sub-model file;
-#     one <build><item> per bed, placed at bed-centre + bed_index *
-#     (bed width + gap) in virtual space
+#     one <build><item> per bed, on a grid whose column count depends on the
+#     number of beds (see bed_columns): column * (bed width + gap) to the
+#     right, row * (bed depth + gap) down
 #   - 3D/Objects/<name>.model: the actual volume meshes (objects id 1..N)
 #   - 3D/_rels/3dmodel.model.rels: relationships for the sub-model files
 #   - Metadata/model_settings.config: <object> block per bed with
@@ -50,8 +51,8 @@ from .export_xml import (
 #     run across all objects (as Orca numbers them).
 
 
-def _bed_info(project_txt: str) -> tuple[float, float, float]:
-    """Centre and width of the printable area defined by the template."""
+def _bed_info(project_txt: str) -> tuple[float, float, float, float]:
+    """Centre, width and depth of the printable area defined by the template."""
     try:
         cfg = json.loads(project_txt)
         area = cfg.get("printable_area", [])
@@ -65,10 +66,11 @@ def _bed_info(project_txt: str) -> tuple[float, float, float]:
                 (min(xs) + max(xs)) / 2.0,
                 (min(ys) + max(ys)) / 2.0,
                 max(xs) - min(xs),
+                max(ys) - min(ys),
             )
     except Exception:
         logger.warning("export3mf: could not parse printable_area, using (135, 136, 270)")
-    return 135.0, 136.0, 270.0  # Snapmaker U1 fallback
+    return 135.0, 136.0, 270.0, 270.0  # Snapmaker U1 fallback
 
 
 # Arrays in project_settings.config whose length happens to equal the
@@ -149,7 +151,7 @@ def write_3mf(template_path, out_path, model: KeychainModel, palette, progress_c
     project_txt = payload[PROJECT_ENTRY].decode("utf-8", "surrogateescape")
     project_new, slots = _sync_project_filaments(project_txt, palette)
     json.loads(project_new)  # must still parse
-    bx, by, bed_w = _bed_info(project_new)
+    bx, by, bed_w, bed_h = _bed_info(project_new)
     bed = (bx, by)
     logger.info(
         "export3mf: %d palette color(s) into %d filament slots, bed center "
@@ -162,7 +164,7 @@ def write_3mf(template_path, out_path, model: KeychainModel, palette, progress_c
         len(model.pieces),
     )
 
-    model_bytes, submodel_bytes, logical_ids = _model_xml(model, bed, bed_w)
+    model_bytes, submodel_bytes, logical_ids = _model_xml(model, bed, bed_w, bed_h)
     replacements = {
         MODEL_ENTRY: model_bytes,
         PARTS_ENTRY: _parts_xml(payload[PARTS_ENTRY], model, logical_ids, slots),

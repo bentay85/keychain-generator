@@ -48,15 +48,13 @@ from .export_geometry import (
 )
 from .export_labels import (
     _reassign_components,
-    accessory_colour_indices,
     cleanup_labels,
     coarsen_labels,
     label_grid,
     lattice_cell_mm,
-    main_bed_indices,
+    main_bed_colours,
     min_feature_for,
     prepare_labels,
-    rank_main_bed,
     remove_thin_features,
 )
 from .export_package import (
@@ -127,15 +125,13 @@ __all__ = [
     "_rings_touch",
     "_smooth_coverage",
     "_reassign_components",
-    "accessory_colour_indices",
     "cleanup_labels",
     "coarsen_labels",
     "label_grid",
     "lattice_cell_mm",
-    "main_bed_indices",
+    "main_bed_colours",
     "min_feature_for",
     "prepare_labels",
-    "rank_main_bed",
     "remove_thin_features",
     "_NOT_FILAMENT_ARRAYS",
     "_bed_info",

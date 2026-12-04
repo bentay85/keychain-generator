@@ -123,18 +123,22 @@ class PreviewMixin:
         if not s2 and self.pick_button.isChecked():
             self.pick_button.setChecked(False)  # disarms the cross cursor too
         self.detect_count_spin.setEnabled(s2)
-        self.toolheads_use_spin.setEnabled(s2)
         self.detect_button.setEnabled(s2)
         self.pick_button.setEnabled(s2)
         self.match_button.setEnabled(s2 and bool(self._palette))
         for btn in self._palette_remove_buttons:
             btn.setEnabled(s2)
+        # reorder arrows: a row can only move if the neighbour exists
+        n_palette = len(self._palette)
+        for btn, row, delta in self._palette_move_buttons:
+            btn.setEnabled(s2 and 0 <= row + delta < n_palette)
 
         # ---- Stage 3: needs the matched state ----
         self.stage3_hint.setVisible(not (state is not None and state.matched))
         if not s3 and self.reposition_button.isChecked():
             self.reposition_button.setChecked(False)  # disarms ring dragging
         self.thickness_spin.setEnabled(s3)
+        self.piece_tolerance_spin.setEnabled(s3)
         self.backing_check.setEnabled(s3)
         self.ring_check.setEnabled(s3)
         self._set_option_widgets_enabled()

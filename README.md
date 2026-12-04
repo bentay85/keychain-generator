@@ -44,7 +44,8 @@ through your changes.
 
 ### 1. Printer
 
-- **Number of nozzles**: how many toolheads the printer has (4 on the U1).
+- **Number of Toolheads**: how many nozzles / toolheads the printer has (4 on the U1).
+  It also sets how many palette colours go on the main bed (see Stage 2).
 - **Nozzle diameter**: 0.40 mm by default. It limits fine detail: features
   thinner than the nozzle are merged into their neighbours in the print
   preview.
@@ -63,7 +64,7 @@ through your changes.
    ![Background removed](media/02_background_removed.png)
 3. Set the **Keychain height** (or width). The other side follows the
    picture's proportions. Tick **auto** on a side to let it follow.
-4. Set the **Detail** (pixels per nozzle width). The default is 25. A higher
+4. Set the **Detail** (pixels per nozzle width). The default is 15. A higher
    value keeps finer detail, but the image gets larger. The size is capped at
    6 megapixels, and the line under the button shows the resulting pixels per
    mm and size.
@@ -73,10 +74,14 @@ through your changes.
 
 ### 3. Stage 2: Colours
 
-1. Set **Toolheads to use**. Colours beyond this number print on extra beds.
-2. Set **Number of colours to autodetect** and click **Detect Colours**
+1. Set **Number of colours to autodetect** and click **Detect Colours**
    (K-means). Or click **Pick Colour on Image** and click the colours you
-   want. Remove a colour from the palette with the ✕ beside it.
+   want. The number of nozzles sets how many colours the detection finds by
+   default.
+2. Arrange the palette. Each row is numbered in palette order: use ▲ and ▼ to
+   move a colour, and ✕ to remove it. **The first colours print on the main
+   bed**, one per nozzle. Colours after them each print on their own extra
+   bed.
 3. Click **Match Colours**. Every pixel is replaced with the nearest palette
    colour.
    ![Colours matched](media/04_colours_matched.png)
@@ -87,9 +92,14 @@ stopped with **Cancel** next to the progress bar.
 ### 4. Stage 3: Generate and save
 
 - **Colour layer thickness**: the coloured part, 1 mm by default.
+- **Tolerance for pieces on extra beds**: a colour that does not fit on the
+  main bed is printed as its own piece. That piece is shrunk by this amount
+  on each side (0.5 mm by default), so it fits its cut-out with clearance.
+  Set it to 0 for the exact size.
 - **Include backing**: a single-colour base under the colour layer, 3 mm by
-  default. It uses one of your palette colours, which means fewer colour
-  changes on the printer.
+  default. Pick its colour from the **Backing colour** list, which holds the
+  first colours of the palette (as many as there are nozzles). Fewer colour
+  changes are needed on the printer.
 - **Include key ring**: adds a ring. Use **Reposition Key Ring**, then drag
   the ring into place on the preview.
 - **Show print preview**: shows what will print. Details too thin for the
@@ -99,7 +109,9 @@ stopped with **Cancel** next to the progress bar.
 - **Generate and Save 3MF**: choose where to save the file. Open it in
   Snapmaker Orca to slice and print.
 
-The ring and backing can only use colours that fit on the main bed.
+The key ring uses the same colour list as the backing. Both can only use
+colours from the main bed, so reorder the palette if you want a different
+colour there.
 
 ## Your own printer template
 

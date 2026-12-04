@@ -29,29 +29,21 @@ class PrinterMixin:
 
     @Slot(int)
     def _on_nozzle_count_changed(self, count: int) -> None:
-        """The toolheads to use follow the nozzle count: the maximum tracks
-        it, the value is clamped, and it follows when it was at the max."""
-        spin = self.toolheads_use_spin
-        was_max = spin.value() == spin.maximum()
-        spin.setMaximum(count)  # clamps the value when it is now too high
-        if was_max:
-            spin.setValue(count)
-        logger.debug("printer: %d nozzle(s), toolheads to use %d", count, spin.value())
-
-    @Slot(int)
-    def _on_toolheads_changed(self, _value: int) -> None:
+        """The nozzle count is the number of toolheads: it sets the autodetect
+        count, the main-bed colours and so the backing / ring choices."""
+        logger.debug("printer: %d nozzle(s) (toolheads)", count)
         self._sync_detect_to_toolheads()
         self._refresh_palette_title()
         self._refresh_accessory_combos()
         self._invalidate_stage3()
 
     def _sync_detect_to_toolheads(self) -> None:
-        """Keep the autodetect count equal to the toolheads to use until the
+        """Keep the autodetect count equal to the nozzle count until the
         user edits it."""
         if self._detect_user_edited:
             return
         self._syncing_detect = True
-        self.detect_count_spin.setValue(self.toolheads_use_spin.value())
+        self.detect_count_spin.setValue(self.nozzle_count_spin.value())
         self._syncing_detect = False
 
     @Slot(int)

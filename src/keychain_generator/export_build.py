@@ -14,6 +14,7 @@ logger = logging.getLogger("keychain_generator.export3mf")
 from .export_constants import (
     COARSE_BLOCK_PX,
     DEFAULT_NOZZLE_MM,
+    DEFAULT_PIECE_TOLERANCE_MM,
     OVERLAP_MM,
     RING_QUAD_SEGS,
 )
@@ -29,11 +30,10 @@ from .export_geometry import (
     _smooth_coverage,
 )
 from .export_labels import (
-    accessory_colour_indices,
     lattice_cell_mm,
     min_feature_for,
     prepare_labels,
-    rank_main_bed,
+    main_bed_colours,
 )
 from .export_thumbnails import _render_top_view
 from .export_types import (
@@ -55,6 +55,7 @@ def build_model(
     backing: BackingOptions | None = None,
     progress_cb=None,
     nozzle_mm: float = DEFAULT_NOZZLE_MM,
+    extra_tolerance_mm: float = DEFAULT_PIECE_TOLERANCE_MM,
 ) -> KeychainModel:
     """Build the extruded meshes in millimetres, split into beds.
 
@@ -102,14 +103,14 @@ def build_model(
 
     # bed split: main piece keeps the most-used colours up to the toolhead
     # count; the rest become separate pieces (one colour per extra bed)
-    main_idx = rank_main_bed(counts, toolheads)
-    allowed = set(accessory_colour_indices(counts, toolheads))
+    main_idx = main_bed_colours(len(palette), toolheads)
+    allowed = set(main_idx)
     for what, opt in (("backing", backing), ("key ring", ring)):
         if opt is not None and opt.color_idx not in allowed:
             raise ValueError(
-                f"the {what} colour is not one of the {toolheads} colours on "
-                "the main bed - pick one of the most used colours, or raise "
-                "the toolheads to use"
+                f"the {what} colour is not one of the first {toolheads} "
+                "palette colours (the main bed) - pick one of those, or raise "
+                "the number of nozzles"
             )
     extra_idx = [i for i in used if i not in set(main_idx)]
     if extra_idx:
@@ -306,6 +307,16 @@ def build_model(
         merged = label_union.get(idx)
         if merged is None:
             continue
+        if extra_tolerance_mm > 0:
+            # shrink the piece by the tolerance so it fits its cut-out on the
+            # main piece with clearance (mitred corners keep the shape)
+            merged = merged.buffer(-extra_tolerance_mm, join_style="mitre")
+            if merged.is_empty:
+                logger.warning(
+                    "export3mf: colour %d is thinner than the tolerance, skipped",
+                    idx + 1,
+                )
+                continue
         solids, adj = _extrude_all(_geoms(merged), thickness_mm, idx)
         if not solids:
             logger.warning("export3mf: colour %d produced no solids", idx + 1)

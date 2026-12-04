@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import uuid as uuidlib
 import xml.etree.ElementTree as ET
 
@@ -30,8 +31,14 @@ def _placement(bed: tuple[float, float]) -> str:
     return f"1 0 0 0 1 0 0 0 1 {bed[0]:.6f} {bed[1]:.6f} 0"
 
 
+def bed_columns(n_beds: int) -> int:
+    """Beds per row in Orca's plate grid: ceil(sqrt(n)), so 1 bed is one
+    column, 2-4 beds two columns, 5-9 beds three columns."""
+    return math.isqrt(max(1, n_beds) - 1) + 1
+
+
 def _model_xml(
-    model: KeychainModel, bed: tuple[float, float], bed_w: float
+    model: KeychainModel, bed: tuple[float, float], bed_w: float, bed_h: float
 ) -> tuple[bytes, bytes, list[str]]:
     """Build 3D/3dmodel.model and the sub-model file (Orca split layout).
 
@@ -116,18 +123,20 @@ def _model_xml(
                     "transform": "1 0 0 0 1 0 0 0 1 0 0 0",
                 },
             )
-    # build items: beds laid out side by side in virtual space, like Orca
-    # does in ref/multi plate.3mf (bed centre + bed_index * (bed width + gap))
+    # build items: beds on a grid in virtual space, filled row by row
     build = ET.SubElement(main, f"{M}build", {f"{P}UUID": str(uuidlib.uuid4())})
+    columns = bed_columns(len(logical_ids))
     for pi, lid in enumerate(logical_ids):
-        bx = bed[0] + pi * (bed_w + BED_GAP_MM)
+        row, col = divmod(pi, columns)
+        bx = bed[0] + col * (bed_w + BED_GAP_MM)
+        by = bed[1] - row * (bed_h + BED_GAP_MM)
         ET.SubElement(
             build,
             f"{M}item",
             {
                 "objectid": lid,
                 f"{P}UUID": _puid(n_vol + 1 + pi),
-                "transform": _placement((bx, bed[1])),
+                "transform": _placement((bx, by)),
                 "printable": "1",
             },
         )

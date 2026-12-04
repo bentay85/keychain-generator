@@ -20,8 +20,8 @@ logger = logging.getLogger("keychain_generator.imaging")
 DEFAULT_THRESHOLD = 0.5  # mask confidence 0.0-1.0 used to binarize the mask
 MAX_DETECT_SAMPLES = 20_000  # pixel subsample cap for K-means (low-RAM box)
 # Physical resolution: one image pixel = nozzle diameter / px_per_nozzle mm.
-# The user-facing "Detail" setting is px_per_nozzle (default 25).
-DEFAULT_PX_PER_NOZZLE = 25
+# The user-facing "Detail" setting is px_per_nozzle (default 15).
+DEFAULT_PX_PER_NOZZLE = 15
 MAX_RESIZE_MEGAPIXELS = 6.0  # cap on the resized image
 
 

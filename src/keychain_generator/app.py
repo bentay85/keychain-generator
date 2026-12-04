@@ -55,12 +55,14 @@ class MainWindow(LayoutMixin, ImageMixin, PrinterMixin, PaletteMixin, ExportMixi
         self._syncing_tolerance = False  # guard: programmatic tolerance updates
         # The colour palette lives in the undo history (State.palette) and is
         # exposed through the `_palette` property. It may hold more colours
-        # than the toolheads to use (extra colours print on extra beds).
+        # than the nozzle count (extra colours print on extra beds).
         self._shown_palette: tuple | None = None  # palette the UI rows show
         self._palette_remove_buttons: list = []
+        # (button, row, delta) for the palette reorder arrows
+        self._palette_move_buttons: list = []
         # Cell counts per palette colour from the last Match Colours run (the
-        # same label pipeline the export uses): decides which colours are on
-        # the main bed. Valid only for _counts_palette.
+        # same label pipeline the export uses): picks the default backing /
+        # ring colour (the most used). Valid only for _counts_palette.
         self._label_counts: list[int] | None = None
         self._counts_palette: tuple = ()
         self._backing_touched = False  # user picked the backing colour

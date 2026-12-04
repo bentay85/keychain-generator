@@ -155,6 +155,7 @@ class ExportMixin:
         width_mm = self.width_spin.value()
         height_mm = self.height_spin.value()
         thickness_mm = self.thickness_spin.value()
+        tolerance_mm = self.piece_tolerance_spin.value()
 
         # key ring options
         ring = None
@@ -188,7 +189,7 @@ class ExportMixin:
                 self.backing_thickness_spin.value(), palette.index(rgb)
             )
 
-        toolheads = self.toolheads_use_spin.value()
+        toolheads = self.nozzle_count_spin.value()
         nozzle = self.nozzle_dia_spin.value()
         if len(palette) > toolheads:
             logger.info(
@@ -227,6 +228,7 @@ class ExportMixin:
                 backing=backing,
                 progress_cb=lambda d, t, _s: report(0.85 * d / max(1, t)),
                 nozzle_mm=nozzle,
+                extra_tolerance_mm=tolerance_mm,
             )
             export3mf.write_3mf(
                 template,

@@ -34,6 +34,7 @@ from .app_constants import (
     DEFAULT_NOZZLES,
     DEFAULT_NOZZLE_MM,
     DEFAULT_TEMPLATE,
+    DEFAULT_PIECE_TOLERANCE_MM,
     DEFAULT_THICKNESS_MM,
     DEFAULT_TOLERANCE,
     FLOOD_METHOD,
@@ -106,13 +107,11 @@ class ImageMixin:
         self.tolerance_slider.blockSignals(False)
         self._refresh_tolerance_label()
 
-        # printer, toolheads to use, colour detection (follows the toolheads
-        # again until the user edits it)
+        # printer, colour detection (follows the nozzle count again until the
+        # user edits it)
         self.nozzle_count_spin.setValue(DEFAULT_NOZZLES)
         self.nozzle_dia_spin.setValue(DEFAULT_NOZZLE_MM)
         self.detail_spin.setValue(DEFAULT_PX_PER_NOZZLE)
-        self.toolheads_use_spin.setMaximum(DEFAULT_NOZZLES)
-        self.toolheads_use_spin.setValue(DEFAULT_NOZZLES)
         self._detect_user_edited = False
         self._sync_detect_to_toolheads()
         self._backing_touched = False
@@ -134,6 +133,7 @@ class ImageMixin:
         self.thickness_spin.blockSignals(True)
         self.thickness_spin.setValue(DEFAULT_THICKNESS_MM)
         self.thickness_spin.blockSignals(False)
+        self.piece_tolerance_spin.setValue(DEFAULT_PIECE_TOLERANCE_MM)
         self._recompute_dimensions()  # grey out the width box, recompute it
 
         # backing on (colour layer on a base), default thickness

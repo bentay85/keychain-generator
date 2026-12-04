@@ -110,7 +110,7 @@ class PaletteMixin:
             rgb[1],
             rgb[2],
             len(colors),
-            self.toolheads_use_spin.value(),
+            self.nozzle_count_spin.value(),
         )
         self._push_palette(colors)
 
@@ -128,6 +128,27 @@ class PaletteMixin:
         )
         self._push_palette(colors)
 
+    def _move_palette_color(self, index: int, delta: int) -> None:
+        """Swap a palette colour with its neighbour (delta -1 up, +1 down).
+        The matched image is unchanged by an order change, so Stage 3 stays
+        unlocked; the order only decides the main bed and the backing / ring
+        choices."""
+        colors = list(self._palette)
+        target = index + delta
+        if not (0 <= index < len(colors) and 0 <= target < len(colors)):
+            return
+        if self._worker is not None:
+            return
+        colors[index], colors[target] = colors[target], colors[index]
+        logger.info(
+            "palette: moved #%02X%02X%02X to position %d",
+            *colors[target],
+            target + 1,
+        )
+        prev = self._history[self._pos]
+        self._push_state(replace(prev, palette=tuple(colors)))
+        self._update_ui()
+
     # -- backing / ring colour dropdowns (main-bed colours only) --
 
     def _counts_valid(self) -> bool:
@@ -136,17 +157,12 @@ class PaletteMixin:
         )
 
     def _accessory_allowed(self) -> list[int]:
-        """Palette indices the backing / ring may use: only colours on the
-        main bed when the palette is larger than the toolheads to use (an
-        extra-bed colour would need one more toolhead than the printer has).
-        Before Match Colours has counted the cells every colour is offered;
-        build_model still validates."""
-        n = len(self._palette)
-        if self._counts_valid():
-            return export3mf.accessory_colour_indices(
-                self._label_counts, self.toolheads_use_spin.value()
-            )
-        return list(range(n))
+        """Palette indices the backing / ring may use: the first nozzle-count
+        colours in palette order, i.e. the main bed. Backing and ring share
+        this list. Reorder the palette to choose which colours they can use."""
+        return list(
+            export3mf.main_bed_colours(len(self._palette), self.nozzle_count_spin.value())
+        )
 
     def _fill_colour_combo(
         self,
@@ -216,15 +232,15 @@ class PaletteMixin:
 
     def _refresh_palette_title(self) -> None:
         palette = self._palette
-        heads = self.toolheads_use_spin.value()
+        heads = self.nozzle_count_spin.value()
         extra = max(0, len(palette) - heads)
         self.palette_title.setWordWrap(True)
         if extra:
-            # export keeps the `heads` most-used colours on bed 1; each of
-            # the rest becomes its own object on its own bed
+            # the first `heads` colours (in palette order) print on the main
+            # bed; each of the rest becomes its own object on its own bed
             self.palette_title.setText(
-                f"Palette ({len(palette)}/{heads}): the {extra} "
-                f"least-used colour(s) will print on {extra} extra bed(s)"
+                f"Palette ({len(palette)}/{heads}): colours after the first "
+                f"{heads} print on {extra} extra bed(s)"
             )
             self.palette_title.setStyleSheet("color: #d98a00;")
         else:
@@ -239,6 +255,7 @@ class PaletteMixin:
             if item.widget() is not None:
                 item.widget().deleteLater()
         self._palette_remove_buttons = []
+        self._palette_move_buttons = []
         self._shown_palette = tuple(self._palette)
         self._invalidate_stage3()
         self._refresh_palette_title()
@@ -249,23 +266,47 @@ class PaletteMixin:
             empty.setStyleSheet("color: #888;")
             self.palette_layout.addWidget(empty)
             return
+        n = len(self._palette)
+        s2 = self._stage2_unlocked()
         for i, (r, g, b) in enumerate(self._palette):
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
+            # position in the palette (1 = first); the first `nozzles` print
+            # on the main bed
+            number = QLabel(f"{i + 1}.")
+            number.setFixedWidth(24)
+            number.setToolTip(
+                "Palette position: the first colours print on the main bed"
+            )
             swatch = QFrame()
             swatch.setFixedSize(20, 20)
             swatch.setStyleSheet(
                 f"background-color: rgb({r},{g},{b}); border: 1px solid #888;"
             )
+            row_layout.addWidget(number)
+            row_layout.addWidget(swatch)
+            for label, tip, delta in (
+                ("\u25b2", "Move up (earlier in the palette)", -1),
+                ("\u25bc", "Move down (later in the palette)", +1),
+            ):
+                move_button = QToolButton()
+                move_button.setText(label)
+                move_button.setToolTip(tip)
+                move_button.setAutoRaise(True)
+                move_button.setEnabled(s2 and 0 <= i + delta < n)
+                move_button.clicked.connect(
+                    lambda _checked=False, idx=i, d=delta: self._move_palette_color(idx, d)
+                )
+                self._palette_move_buttons.append((move_button, i, delta))
+                row_layout.addWidget(move_button)
             remove_button = QToolButton()
             remove_button.setText("\u2715")  # cross
             remove_button.setToolTip("Remove this colour")
             remove_button.setAutoRaise(True)
-            remove_button.setEnabled(self._stage2_unlocked())
+            remove_button.setEnabled(s2)
             remove_button.clicked.connect(lambda _checked=False, idx=i: self._remove_palette_color(idx))
             self._palette_remove_buttons.append(remove_button)
-            row_layout.addWidget(swatch)
             row_layout.addWidget(remove_button)
             row_layout.addStretch()
             self.palette_layout.addWidget(row)

@@ -41,6 +41,7 @@ from .app_constants import (
     DEFAULT_NOZZLES,
     DEFAULT_NOZZLE_MM,
     DEFAULT_TEMPLATE,
+    DEFAULT_PIECE_TOLERANCE_MM,
     DEFAULT_THICKNESS_MM,
     DEFAULT_TOLERANCE,
     FLOOD_LABEL,
@@ -118,7 +119,11 @@ class LayoutMixin:
         self.nozzle_count_spin.setRange(1, 16)
         self.nozzle_count_spin.setValue(DEFAULT_NOZZLES)
         self.nozzle_count_spin.setKeyboardTracking(False)
-        self.nozzle_count_spin.setToolTip("How many nozzles / toolheads the printer has")
+        self.nozzle_count_spin.setToolTip(
+            "How many nozzles / toolheads the printer has. The first colours of "
+            "the palette (up to this number) print on the main bed; the rest "
+            "print on extra beds"
+        )
         self.nozzle_dia_spin = QDoubleSpinBox()
         self.nozzle_dia_spin.setRange(0.1, 2.0)
         self.nozzle_dia_spin.setSingleStep(0.05)
@@ -164,16 +169,7 @@ class LayoutMixin:
         )
         self.detect_count_spin.valueChanged.connect(self._on_detect_count_edited)
 
-        self.toolheads_use_spin = QSpinBox()
-        self.toolheads_use_spin.setRange(1, DEFAULT_NOZZLES)
-        self.toolheads_use_spin.setValue(DEFAULT_NOZZLES)
-        self.toolheads_use_spin.setKeyboardTracking(False)
-        self.toolheads_use_spin.setToolTip(
-            "Colours that print on one bed; palette colours beyond this "
-            "print on extra beds"
-        )
         self.nozzle_count_spin.valueChanged.connect(self._on_nozzle_count_changed)
-        self.toolheads_use_spin.valueChanged.connect(self._on_toolheads_changed)
 
         self.detect_button = QPushButton("Detect Colours")
         self.detect_button.setToolTip(
@@ -224,6 +220,17 @@ class LayoutMixin:
         self.thickness_spin.setDecimals(1)
         self.thickness_spin.setValue(DEFAULT_THICKNESS_MM)
         self.thickness_spin.setKeyboardTracking(False)
+        # clearance for pieces printed on their own beds (extra colours)
+        self.piece_tolerance_spin = QDoubleSpinBox()
+        self.piece_tolerance_spin.setRange(0.0, 2.0)
+        self.piece_tolerance_spin.setSingleStep(0.05)
+        self.piece_tolerance_spin.setDecimals(2)
+        self.piece_tolerance_spin.setValue(DEFAULT_PIECE_TOLERANCE_MM)
+        self.piece_tolerance_spin.setKeyboardTracking(False)
+        self.piece_tolerance_spin.setToolTip(
+            "Pieces printed on their own beds are shrunk by this much on each "
+            "side, so they fit their cut-out with clearance (0 = exact size)"
+        )
 
         self.height_auto = QCheckBox("auto")
         self.width_auto = QCheckBox("auto")
@@ -310,6 +317,7 @@ class LayoutMixin:
             self.height_spin.valueChanged,
             self.width_spin.valueChanged,
             self.thickness_spin.valueChanged,
+            self.piece_tolerance_spin.valueChanged,
             self.backing_thickness_spin.valueChanged,
             self.ring_od_spin.valueChanged,
             self.ring_id_spin.valueChanged,
@@ -360,7 +368,7 @@ class LayoutMixin:
         # the stage is complete (_update_stages). Stage 2 / 3 stay locked
         # until the stage before them is complete (_update_ui).
         self.printer_box, printer = self._stage_group("Printer")
-        printer.addWidget(QLabel("Number of nozzles:"))
+        printer.addWidget(QLabel("Number of Toolheads:"))
         printer.addWidget(self.nozzle_count_spin)
         printer.addWidget(QLabel("Nozzle diameter:"))
         printer.addWidget(mm_row(self.nozzle_dia_spin))
@@ -392,8 +400,6 @@ class LayoutMixin:
             "Finish Stage 1 (Crop and Resize) to unlock"
         )
         stage2.addWidget(self.stage2_hint)
-        stage2.addWidget(QLabel("Toolheads to use:"))
-        stage2.addWidget(self.toolheads_use_spin)
         stage2.addWidget(QLabel("Number of colours to autodetect:"))
         stage2.addWidget(self.detect_count_spin)
         stage2.addWidget(self.detect_button)
@@ -409,6 +415,8 @@ class LayoutMixin:
         stage3.addWidget(self.stage3_hint)
         stage3.addWidget(QLabel("Colour layer thickness:"))
         stage3.addWidget(mm_row(self.thickness_spin))
+        stage3.addWidget(QLabel("Tolerance for pieces on extra beds:"))
+        stage3.addWidget(mm_row(self.piece_tolerance_spin))
         stage3.addWidget(self.backing_check)
         # Backing options are hidden until "Include backing" is ticked
         # (checkbox and key ring options stay visible).

@@ -12,10 +12,10 @@
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab)
 
 [**Download**](https://github.com/bentay85/keychain-generator/releases/latest) ·
-[Setup](#download-windows) ·
+[Install](#two-ways-to-run-it) ·
 [Using the app](#using-the-app) ·
 [Your own printer](#your-own-printer-template) ·
-[Run from source](#what-you-need)
+[Run from source](#option-2-run-from-source)
 
 <img src="media/06_3d_preview.png" width="900" alt="The app: the finished keychain in 3D, with the steps beside it">
 
@@ -26,7 +26,20 @@ U1 that is ready to slice in Snapmaker Orca: the artwork extruded per colour, an
 optional solid backing, rounded edges and an optional key ring tab. More colours
 than toolheads? The rest is raised, and the printer pauses so you can swap filament.
 
-## Download (Windows)
+## Two ways to run it
+
+Both give you the same app, and both need 64-bit Windows. A DirectX 12 graphics
+card speeds up background removal; without one it runs on the processor.
+
+| | [Option 1: the exe](#option-1-the-exe-recommended) | [Option 2: from source](#option-2-run-from-source) |
+|---|---|---|
+| **For** | Everyone who just wants to make keychains | Anyone who wants to read or change the code |
+| **You need** | Nothing else | [uv](https://github.com/astral-sh/uv) and Git |
+| **How** | Download one file and open it | Clone the repository and run it with `uv` |
+
+You only need one of them.
+
+### Option 1: the exe (recommended)
 
 1. Get `KeychainGenerator.exe` from the
    [Releases page](https://github.com/bentay85/keychain-generator/releases)
@@ -51,34 +64,28 @@ want to open:
 The exe is not signed, so Windows may warn about an unknown publisher: choose
 **More info**, then **Run anyway**.
 
-To run from source instead, follow the next three sections.
+### Option 2: run from source
 
-## What you need
+1. Install [uv](https://github.com/astral-sh/uv), following the instructions on
+   that page. It gets Python 3.12 and the libraries for you; do not use bare
+   `pip` or `venv`.
+2. Get the code and its libraries:
 
-- [uv](https://github.com/astral-sh/uv): install it first, following the
-  instructions on that page. The project is managed with uv; do not use
-  bare `pip` or `venv`.
-- Python 3.12 (`uv` fetches it automatically if needed)
-- Windows. A DirectX 12 GPU speeds up background removal; without one it
-  falls back to the CPU.
+   ```powershell
+   git clone https://github.com/bentay85/keychain-generator.git
+   cd keychain-generator
+   uv sync
+   ```
 
-## Setup
+3. Start the app. Next time, that is the only step:
 
-```powershell
-git clone https://github.com/bentay85/keychain-generator.git
-cd keychain-generator
-uv sync
-```
+   ```powershell
+   uv run python frontend/build.py --run
+   ```
 
-## Run
-
-```powershell
-uv run python frontend/build.py --run
-```
-
-This builds the window with the C# compiler that is part of Windows, then
-opens the app from your clone, without the setup page. The first time you use an AI model, it is downloaded into
-`models/`. Flood Fill needs no download.
+This builds the window with the C# compiler that is part of Windows, then opens
+the app from your clone, without the setup page. The first time you use an AI
+model, it is downloaded into `models/`. Flood Fill needs no download.
 
 ## Using the app
 

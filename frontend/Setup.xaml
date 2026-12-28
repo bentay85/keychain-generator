@@ -1,0 +1,81 @@
+<!-- The setup page. build.py puts Style.xaml in place of {{styles}} and
+     replaces the other {{name}}s with the values in backend/theme.py. -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Keychain Generator" SizeToContent="WidthAndHeight"
+        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="{{window}}" Foreground="{{text}}" FontFamily="{{font}}" FontSize="{{font_size}}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    {{styles}}
+  </Window.Resources>
+  <Grid>
+    <DockPanel>
+      <Border DockPanel.Dock="Top" Background="{{bar}}" BorderBrush="{{border}}" BorderThickness="0,0,0,1" Padding="14,13">
+        <DockPanel>
+          <Button x:Name="Source" DockPanel.Dock="Right" Style="{StaticResource Button}" Content="Source code"/>
+          <TextBlock x:Name="Version" DockPanel.Dock="Right" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+          <TextBlock Text="Keychain Generator" FontSize="{{title_size}}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Border>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+        <StackPanel Width="{{setup_column_width}}" Margin="{{gap}}" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Border x:Name="DependencyCard" Style="{StaticResource Card}">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,4">
+                <TextBlock x:Name="DependencyCount" Style="{StaticResource Badge}"/>
+                <TextBlock Style="{StaticResource Heading}" Text="1. Dependencies"/>
+              </DockPanel>
+              <StackPanel x:Name="Dependencies"/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="ModelCard" Style="{StaticResource Card}">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,4">
+                <TextBlock x:Name="ModelCount" Style="{StaticResource Badge}"/>
+                <TextBlock Style="{StaticResource Heading}" Text="2. Background removal models"/>
+              </DockPanel>
+              <TextBlock Style="{StaticResource Note}" Margin="0,0,0,2"
+                         Text="Optional: untick any you don't want. Flood Fill works without them."/>
+              <StackPanel x:Name="Models"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0">
+            <StackPanel>
+              <!-- room for two lines, so the page doesn't move while downloading -->
+              <TextBlock x:Name="Status" TextWrapping="Wrap" MinHeight="36" AutomationProperties.LiveSetting="Polite"/>
+              <ProgressBar x:Name="Progress" Height="10" Margin="0,4,0,12" Maximum="1" AutomationProperties.Name="Download progress"/>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition/><ColumnDefinition Width="{{gap}}"/><ColumnDefinition/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="Download"/>
+                <Button x:Name="Start" Grid.Column="2" Content="Start Keychain Generator"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+
+    <!-- the license box, over the page -->
+    <Grid x:Name="LicenseBox" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+      <Border x:Name="LicenseBackdrop" Background="{{window}}" Opacity="0.75"/>
+      <Border Style="{StaticResource Card}" Margin="20" Padding="0,0,2,0"
+              HorizontalAlignment="Stretch" VerticalAlignment="Center">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="16,12,14,10">
+            <Button x:Name="CloseLicenses" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource Button}" Content="Close" IsCancel="True"/>
+            <StackPanel>
+              <TextBlock x:Name="LicenseTitle" Style="{StaticResource Heading}"/>
+              <TextBlock Style="{StaticResource Note}" Margin="0,4,0,0" Text="Click a license to read it in your browser."/>
+            </StackPanel>
+          </DockPanel>
+          <ScrollViewer x:Name="LicenseScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+            <StackPanel x:Name="Licenses" Margin="16,0,12,16"/>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

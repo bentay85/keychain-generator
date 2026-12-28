@@ -1,0 +1,390 @@
+<!-- The app's window. build.py puts Style.xaml in place of {{styles}} and
+     replaces the other {{name}}s with the values in backend/theme.py.
+     Controls named like a setting (backend/settings.py) show and change it.
+     HelpText is the tooltip of a control (AppWindow.Explain). -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:app="clr-namespace:KeychainGenerator;assembly=KeychainGenerator"
+        Title="Keychain Generator" Width="1280" Height="800" MinWidth="980" MinHeight="600"
+        WindowStartupLocation="CenterScreen" WindowState="Maximized" AllowDrop="True"
+        Background="{{window}}" Foreground="{{text}}" FontFamily="{{font}}" FontSize="{{font_size}}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    {{styles}}
+    <Style TargetType="app:NumberBox">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="Width" Value="82"/>
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="app:NumberBox">
+            <Border x:Name="B" CornerRadius="5" BorderThickness="1" Background="{{input}}" BorderBrush="{{input_border}}">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="PART_Text" Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
+                         CaretBrush="{{text}}" SelectionBrush="{{accent}}" VerticalContentAlignment="Center" Padding="7,0,0,0"
+                         FocusVisualStyle="{x:Null}">
+                  <TextBox.Template>
+                    <ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False"/></ControlTemplate>
+                  </TextBox.Template>
+                </TextBox>
+                <UniformGrid Grid.Column="1" Rows="2">
+                  <RepeatButton x:Name="PART_Up" Focusable="False" AutomationProperties.Name="Up">
+                    <RepeatButton.Template>
+                      <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent">
+                          <Path x:Name="A" Data="M0,3.5 L3.5,0 7,3.5" Stroke="{{muted}}" StrokeThickness="1.3" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,2,0,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="A" Property="Stroke" Value="{{text}}"/></Trigger>
+                          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="A" Property="Stroke" Value="{{input_border}}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </RepeatButton.Template>
+                  </RepeatButton>
+                  <RepeatButton x:Name="PART_Down" Focusable="False" AutomationProperties.Name="Down">
+                    <RepeatButton.Template>
+                      <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent">
+                          <Path x:Name="A" Data="M0,0 L3.5,3.5 7,0" Stroke="{{muted}}" StrokeThickness="1.3" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,2"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="A" Property="Stroke" Value="{{text}}"/></Trigger>
+                          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="A" Property="Stroke" Value="{{input_border}}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </RepeatButton.Template>
+                  </RepeatButton>
+                </UniformGrid>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{{disabled}}"/></Trigger>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{{accent_hover}}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="B" Property="Background" Value="{{card}}"/>
+                <Setter TargetName="B" Property="BorderBrush" Value="{{border}}"/>
+                <Setter Property="Foreground" Value="{{disabled}}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Wide" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+      <Setter Property="Width" Value="190"/>
+    </Style>
+    <!-- a step's note, shown only when there is something to say -->
+    <Style x:Key="Warning" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{{warn}}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="0,8,0,0"/>
+    </Style>
+  </Window.Resources>
+  <Grid>
+    <DockPanel x:Name="Page">
+      <Border DockPanel.Dock="Top" Background="{{bar}}" BorderBrush="{{border}}" BorderThickness="0,0,0,1" Padding="14,10">
+        <DockPanel>
+          <Button x:Name="Redo" DockPanel.Dock="Right" Style="{StaticResource Button}" Padding="11,6" AutomationProperties.Name="Redo"
+                  AutomationProperties.HelpText="Redo (Ctrl+Y): bring back the change you just undid">
+            <Viewbox Width="18" Height="18"><Grid Width="24" Height="24"><Path Data="{StaticResource RedoIcon}" StrokeThickness="2"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/></Grid></Viewbox>
+          </Button>
+          <Button x:Name="Undo" DockPanel.Dock="Right" Style="{StaticResource Button}" Padding="11,6" Margin="0,0,8,0" AutomationProperties.Name="Undo"
+                  AutomationProperties.HelpText="Undo (Ctrl+Z): take back the last change, also of a setting">
+            <Viewbox Width="18" Height="18"><Grid Width="24" Height="24"><Path Data="{StaticResource UndoIcon}" StrokeThickness="2"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/></Grid></Viewbox>
+          </Button>
+          <ToggleButton x:Name="Advanced" DockPanel.Dock="Right" Style="{StaticResource Toggle}" Content="Advanced settings" Margin="0,0,8,0"
+                        AutomationProperties.HelpText="Show more settings: detail, small holes, clean up, edges and more. The defaults suit most keychains"/>
+          <TextBlock Text="Keychain Generator" FontSize="{{title_size}}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Border>
+
+      <Border DockPanel.Dock="Bottom" Background="{{bar}}" BorderBrush="{{border}}" BorderThickness="0,1,0,0" Height="42">
+        <DockPanel Margin="14,0">
+          <ProgressBar x:Name="Progress" Width="160" Height="10" Maximum="100" Margin="0,0,12,0" Visibility="Collapsed"
+                       AutomationProperties.Name="Progress"/>
+          <Button x:Name="Cancel" Style="{StaticResource Button}" Content="Cancel" Padding="12,4" Margin="0,0,12,0"
+                  VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.HelpText="Stop this task"/>
+          <TextBlock x:Name="Status" Text="Ready" Foreground="{{text}}" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+      </Border>
+
+      <Grid Margin="{{gap}},{{gap}},{{gap}},0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition x:Name="SettingsColumn" Width="{{side_column_width}}" MinWidth="{{side_column_width}}" MaxWidth="560"/>
+        <ColumnDefinition Width="{{gap}}"/>
+        <ColumnDefinition/>
+      </Grid.ColumnDefinitions>
+      <GridSplitter x:Name="Splitter" Grid.Column="1" HorizontalAlignment="Stretch" Margin="0,0,0,{{gap}}" FocusVisualStyle="{x:Null}"
+                    AutomationProperties.Name="Width of the settings" AutomationProperties.HelpText="Drag to make the settings wider or narrower">
+        <GridSplitter.Template>
+          <ControlTemplate TargetType="GridSplitter">
+            <Border Background="Transparent"><Border x:Name="Line" Width="3" CornerRadius="1.5" Background="Transparent"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Line" Property="Background" Value="{{input_border}}"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Line" Property="Background" Value="{{link}}"/></Trigger>
+              <Trigger Property="IsDragging" Value="True"><Setter TargetName="Line" Property="Background" Value="{{accent_hover}}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </GridSplitter.Template>
+      </GridSplitter>
+
+      <!-- the scroll bar always has its place, so that nothing moves when it is needed -->
+      <ScrollViewer VerticalScrollBarVisibility="Visible" Focusable="False">
+        <StackPanel Margin="0,0,2,0">
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Heading}" Text="Printer"/>
+              <HeaderedContentControl Header="Template">
+                <ComboBox x:Name="template" Style="{StaticResource Wide}" AutomationProperties.HelpText="The Orca project that the file is made from. The bed, the toolheads and the nozzle are read from it, and its filament and speed settings are used. Put your own in the template folder"/>
+              </HeaderedContentControl>
+              <TextBlock x:Name="PrinterNote" Style="{StaticResource Note}" Margin="0,8,0,0"/>
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="Card1" Style="{StaticResource Card}">
+            <StackPanel>
+              <ToggleButton x:Name="Head1" Style="{StaticResource StepHeader}" AutomationProperties.Name="1. Prepare image"
+                            AutomationProperties.HelpText="Open or close this step">
+                <DockPanel>
+                  <TextBlock x:Name="Badge1" Style="{StaticResource Badge}"/>
+                  <TextBlock Style="{StaticResource Heading}" Text="1. Prepare image"/>
+                </DockPanel>
+              </ToggleButton>
+              <StackPanel x:Name="Body1">
+              <Button x:Name="Load" Style="{StaticResource Primary}" Content="Load Image" Margin="0,8,0,0"
+                      AutomationProperties.HelpText="Open a picture. You can also drop one on the window"/>
+              <UniformGrid Columns="2" Margin="0,8,0,0">
+                <Button x:Name="RotateLeft" Style="{StaticResource Button}" Content="Rotate Left" Margin="0,0,4,0"
+                        AutomationProperties.HelpText="Turn the picture a quarter turn to the left"/>
+                <Button x:Name="RotateRight" Style="{StaticResource Button}" Content="Rotate Right" Margin="4,0,0,0"
+                        AutomationProperties.HelpText="Turn the picture a quarter turn to the right"/>
+              </UniformGrid>
+              <TextBlock x:Name="ImageNote" Style="{StaticResource Note}" Margin="0,8,0,0"/>
+              <HeaderedContentControl Header="Method">
+                <ComboBox x:Name="method" Style="{StaticResource Wide}" AutomationProperties.HelpText="How the background is found: an AI model, or a fill from the corners for plain backgrounds"/>
+              </HeaderedContentControl>
+              <StackPanel x:Name="ThresholdRow" Margin="0,8,0,0">
+                <TextBlock x:Name="ThresholdLabel"/>
+                <Slider x:Name="threshold" Maximum="100" SmallChange="1" LargeChange="10" AutomationProperties.Name="Confidence threshold"
+                        AutomationProperties.HelpText="How sure the model must be to keep a part. Lower keeps more, higher removes more"/>
+              </StackPanel>
+              <StackPanel x:Name="ToleranceRow" Margin="0,8,0,0">
+                <TextBlock x:Name="ToleranceLabel"/>
+                <Slider x:Name="tolerance" Maximum="100" SmallChange="1" LargeChange="10" AutomationProperties.Name="Flood fill tolerance"
+                        AutomationProperties.HelpText="How much a colour may differ from the background and still be removed"/>
+              </StackPanel>
+              <Button x:Name="RemoveBackground" Style="{StaticResource Button}" Content="Remove Background" Margin="0,4,0,0"
+                      AutomationProperties.HelpText="Find the background and mark it for removal. Marked parts show dimmed until you crop"/>
+              <CheckBox x:Name="fill_holes" Content="Fill small holes" Margin="0,10,0,0"
+                        AutomationProperties.HelpText="Close small holes that the AI model left in the subject, such as a lost tooth. Real gaps, such as between an arm and the body, stay open"/>
+              <TextBlock x:Name="CutoutNote" Style="{StaticResource Warning}"/>
+              <Button x:Name="Largest" Style="{StaticResource Button}" Content="Keep Largest Part Only" Margin="0,8,0,0"
+                      AutomationProperties.HelpText="Remove every part that is not connected to the biggest one"/>
+              <UniformGrid Columns="2" Margin="0,8,0,0">
+                <ToggleButton x:Name="Wand" Style="{StaticResource Toggle}" Margin="0,0,4,0" AutomationProperties.Name="Magic Wand"
+                              AutomationProperties.HelpText="Magic Wand (W): click a part, or drag a box around it, to erase it. Hold Ctrl to add it back"/>
+                <ToggleButton x:Name="Eraser" Style="{StaticResource Toggle}" Margin="4,0,0,0" AutomationProperties.Name="Eraser"
+                              AutomationProperties.HelpText="Eraser (E): paint to erase. Hold Ctrl to paint back. Ctrl + scroll changes the size"/>
+              </UniformGrid>
+              <HeaderedContentControl Header="Eraser size">
+                <Slider x:Name="BrushSize" Width="190" Minimum="4" Maximum="120" Value="28" SmallChange="1" LargeChange="10"
+                        AutomationProperties.HelpText="Size of the eraser on the screen (Ctrl + scroll). Zoom in for finer work"/>
+              </HeaderedContentControl>
+              <HeaderedContentControl Header="Height" Margin="0,12,0,0">
+                <StackPanel Orientation="Horizontal">
+                  <app:NumberBox x:Name="height_mm" AutomationProperties.Name="Height" AutomationProperties.HelpText="Height of the keychain, without the tab"/>
+                  <TextBlock Text="mm" Width="38" Padding="8,0,0,0" Foreground="{{muted}}" VerticalAlignment="Center"/>
+                  <CheckBox x:Name="height_auto" Content="auto" AutomationProperties.Name="Height auto" AutomationProperties.HelpText="Work the height out from the width and the shape of the picture"/>
+                </StackPanel>
+              </HeaderedContentControl>
+              <HeaderedContentControl Header="Width">
+                <StackPanel Orientation="Horizontal">
+                  <app:NumberBox x:Name="width_mm" AutomationProperties.Name="Width" AutomationProperties.HelpText="Width of the keychain, without the tab"/>
+                  <TextBlock Text="mm" Width="38" Padding="8,0,0,0" Foreground="{{muted}}" VerticalAlignment="Center"/>
+                  <CheckBox x:Name="width_auto" Content="auto" AutomationProperties.Name="Width auto" AutomationProperties.HelpText="Work the width out from the height and the shape of the picture"/>
+                </StackPanel>
+              </HeaderedContentControl>
+              <HeaderedContentControl x:Name="DetailRow" Header="Detail (pixels per nozzle)" Tag="">
+                <app:NumberBox x:Name="detail" AutomationProperties.HelpText="Image pixels per nozzle width. Higher gives finer detail and a larger image"/>
+              </HeaderedContentControl>
+              <TextBlock x:Name="DetailNote" Style="{StaticResource Note}" Margin="0,8,0,0"/>
+              <Button x:Name="Crop" Style="{StaticResource Button}" Content="Crop and Resize" Margin="0,8,0,0"
+                      AutomationProperties.HelpText="Finish step 1: cut away the dimmed parts and resize to the keychain size. It always starts from the picture as you loaded it"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="Card2" Style="{StaticResource Card}">
+            <StackPanel>
+              <ToggleButton x:Name="Head2" Style="{StaticResource StepHeader}" AutomationProperties.Name="2. Colours"
+                            AutomationProperties.HelpText="Open or close this step">
+                <DockPanel>
+                  <TextBlock x:Name="Badge2" Style="{StaticResource Badge}"/>
+                  <TextBlock Style="{StaticResource Heading}" Text="2. Colours"/>
+                </DockPanel>
+              </ToggleButton>
+              <TextBlock x:Name="Hint2" Style="{StaticResource Warning}" Text="Finish step 1 with Crop and Resize first"/>
+              <StackPanel x:Name="Body2">
+              <HeaderedContentControl Header="Colours to detect" Tag="">
+                <app:NumberBox x:Name="detect_count" AutomationProperties.HelpText="How many colours Detect Colours should find"/>
+              </HeaderedContentControl>
+              <Button x:Name="Detect" Style="{StaticResource Button}" Content="Detect Colours" Margin="0,8,0,0"
+                      AutomationProperties.HelpText="Find the main colours of the picture"/>
+              <ToggleButton x:Name="Pick" Style="{StaticResource Toggle}" Content="Pick Colour on Image" Margin="0,8,0,0"
+                            AutomationProperties.HelpText="Turn on, then click a colour in the picture to add it to the palette"/>
+              <TextBlock x:Name="PaletteTitle" TextWrapping="Wrap" Margin="0,10,0,2"/>
+              <StackPanel x:Name="Palette"/>
+              <Button x:Name="Match" Style="{StaticResource Button}" Content="Match Colours" Margin="0,8,0,0"
+                      AutomationProperties.HelpText="Finish step 2: replace every colour with the closest one of the palette, and clean up. The picture then shows what will print"/>
+              <StackPanel x:Name="CleanupRow" Margin="0,10,0,0">
+                <TextBlock x:Name="CleanupLabel"/>
+                <Slider x:Name="cleanup_mm2" Maximum="200" SmallChange="1" LargeChange="4" AutomationProperties.Name="Clean up"
+                        AutomationProperties.HelpText="Spots smaller than this take the colour around them. It starts at what the nozzle can print. Lower keeps more detail, 0 keeps everything"/>
+              </StackPanel>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="Card3" Style="{StaticResource Card}">
+            <StackPanel>
+              <ToggleButton x:Name="Head3" Style="{StaticResource StepHeader}" AutomationProperties.Name="3. Generate and save"
+                            AutomationProperties.HelpText="Open or close this step">
+                <DockPanel>
+                  <TextBlock x:Name="Badge3" Style="{StaticResource Badge}"/>
+                  <TextBlock Style="{StaticResource Heading}" Text="3. Generate and save"/>
+                </DockPanel>
+              </ToggleButton>
+              <TextBlock x:Name="Hint3" Style="{StaticResource Warning}" Text="Finish step 2 with Match Colours first"/>
+              <StackPanel x:Name="Body3">
+              <HeaderedContentControl Header="Colour layer thickness" Tag="mm">
+                <app:NumberBox x:Name="thickness_mm" AutomationProperties.HelpText="Thickness of the coloured part, on top of the backing"/>
+              </HeaderedContentControl>
+              <HeaderedContentControl x:Name="RaisedRow" Header="Raised colour height" Tag="mm">
+                <app:NumberBox x:Name="raised_mm" Step="0.2" AutomationProperties.HelpText="How far the colours that go in after a pause stand out. It is rounded to whole layers"/>
+              </HeaderedContentControl>
+              <HeaderedContentControl x:Name="TopEdgeRow" Header="Top edge">
+                <StackPanel Orientation="Horizontal">
+                  <ComboBox x:Name="top_edge" Width="84" Margin="0,0,8,0" AutomationProperties.Name="Top edge" AutomationProperties.HelpText="Fillet rounds the upper edge of the keychain, the tab and the hole, bevel cuts it off at 45 degrees"/>
+                  <app:NumberBox x:Name="top_edge_mm" Width="62" Step="0.1" AutomationProperties.Name="Top edge size" AutomationProperties.HelpText="Radius of the fillet, or height and width of the bevel. 0 keeps the edge sharp"/>
+                  <TextBlock Text="mm" Width="36" Padding="8,0,0,0" Foreground="{{muted}}" VerticalAlignment="Center"/>
+                </StackPanel>
+              </HeaderedContentControl>
+              <HeaderedContentControl x:Name="BottomEdgeRow" Header="Bottom edge">
+                <StackPanel Orientation="Horizontal">
+                  <ComboBox x:Name="bottom_edge" Width="84" Margin="0,0,8,0" AutomationProperties.Name="Bottom edge" AutomationProperties.HelpText="Fillet rounds the lower edge of the keychain, the tab and the hole, bevel cuts it off at 45 degrees"/>
+                  <app:NumberBox x:Name="bottom_edge_mm" Width="62" Step="0.1" AutomationProperties.Name="Bottom edge size" AutomationProperties.HelpText="Radius of the fillet, or height and width of the bevel. 0 keeps the edge sharp"/>
+                  <TextBlock Text="mm" Width="36" Padding="8,0,0,0" Foreground="{{muted}}" VerticalAlignment="Center"/>
+                </StackPanel>
+              </HeaderedContentControl>
+              <CheckBox x:Name="backing" Content="Include backing" Margin="0,12,0,0" AutomationProperties.HelpText="A base in one colour under the picture, which holds everything together"/>
+              <StackPanel x:Name="BackingRows">
+                <HeaderedContentControl Header="Backing thickness" Tag="mm">
+                  <app:NumberBox x:Name="backing_mm" AutomationProperties.HelpText="Thickness of the base"/>
+                </HeaderedContentControl>
+                <HeaderedContentControl Header="Backing colour">
+                  <ComboBox x:Name="backing_colour" Style="{StaticResource Wide}" AutomationProperties.HelpText="Colour of the base: one of the colours that are not raised"/>
+                </HeaderedContentControl>
+              </StackPanel>
+              <CheckBox x:Name="tab" Content="Include key ring tab" Margin="0,12,0,0" AutomationProperties.HelpText="A tab with a hole for the key ring"/>
+              <StackPanel x:Name="TabRows">
+                <HeaderedContentControl Header="Tab width" Tag="mm">
+                  <app:NumberBox x:Name="tab_width_mm" AutomationProperties.HelpText="Width of the tab. It follows the keychain until you change it"/>
+                </HeaderedContentControl>
+                <HeaderedContentControl Header="Hole diameter" Tag="mm">
+                  <app:NumberBox x:Name="tab_hole_mm" AutomationProperties.HelpText="Size of the hole for the key ring"/>
+                </HeaderedContentControl>
+                <HeaderedContentControl x:Name="FilletRow" Header="Join fillet" Tag="mm">
+                  <app:NumberBox x:Name="tab_fillet_mm" Step="0.1" AutomationProperties.HelpText="Rounds the inner corners where the tab joins the keychain. Larger is stronger and fills more of the corner, 0 leaves it sharp"/>
+                </HeaderedContentControl>
+                <HeaderedContentControl Header="Direction">
+                  <ComboBox x:Name="tab_angle" Style="{StaticResource Wide}" AutomationProperties.HelpText="The way the tab points, from the keychain to the hole. Straight out is away from the nearest edge"/>
+                </HeaderedContentControl>
+                <HeaderedContentControl Header="Tab colour">
+                  <ComboBox x:Name="tab_colour" Style="{StaticResource Wide}" AutomationProperties.HelpText="Colour of the tab: the same as the backing until you change it"/>
+                </HeaderedContentControl>
+                <ToggleButton x:Name="MoveTab" Style="{StaticResource Toggle}" Content="Place Hole" Margin="0,8,0,0"
+                              AutomationProperties.HelpText="Turn on, then click or drag anywhere: the hole goes there, and the tab reaches from it to the keychain"/>
+              </StackPanel>
+              <TextBlock x:Name="PauseNote" Style="{StaticResource Warning}"/>
+              <Button x:Name="Save" Style="{StaticResource Button}" Content="Generate and Save 3MF" Margin="0,8,0,0"
+                      AutomationProperties.HelpText="Finish step 3: make the 3MF project, ready to open in Orca"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="Card4" Style="{StaticResource Card}">
+            <StackPanel>
+              <ToggleButton x:Name="Head4" Style="{StaticResource StepHeader}" AutomationProperties.Name="4. Filament guide"
+                            AutomationProperties.HelpText="Open or close this step">
+                <TextBlock Style="{StaticResource Heading}" Text="4. Filament guide"/>
+              </ToggleButton>
+              <TextBlock x:Name="Hint4" Style="{StaticResource Warning}" Text="Finish step 3 with Generate and Save 3MF first"/>
+              <StackPanel x:Name="Body4"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+
+      <Border Grid.Column="2" Margin="0,0,0,{{gap}}" CornerRadius="7" BorderThickness="1" Background="{{canvas}}" BorderBrush="{{border}}">
+       <DockPanel>
+        <Border DockPanel.Dock="Top" Background="{{card}}" CornerRadius="6,6,0,0" Padding="10,8">
+          <DockPanel>
+            <ToggleButton x:Name="Flat" Style="{StaticResource Toggle}" Content="2D" Width="54" VerticalAlignment="Top"
+                          AutomationProperties.HelpText="Show the picture. Scroll to zoom, drag with the right button to move it"/>
+            <ToggleButton x:Name="Solid" Style="{StaticResource Toggle}" Content="3D" Width="54" Margin="6,0,0,0" VerticalAlignment="Top"
+                          AutomationProperties.HelpText="Show the finished keychain, once the colours are matched. Drag to turn it, scroll to zoom, drag with the right button to move it, double-click for the first view"/>
+            <StackPanel Margin="14,0,4,0" VerticalAlignment="Center">
+              <TextBlock x:Name="SizeNote" Foreground="{{warn}}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+              <TextBlock x:Name="ThinNote" Foreground="{{warn}}" TextWrapping="Wrap" HorizontalAlignment="Left" Background="Transparent"
+                         AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+        <Grid ClipToBounds="True">
+          <TextBlock x:Name="StartText" Text="Load an image to start, or drop one here" Foreground="{{window}}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <app:PictureView x:Name="Picture" AutomationProperties.Name="Picture"/>
+          <DockPanel x:Name="SolidPanel" Visibility="Collapsed">
+            <Border DockPanel.Dock="Bottom" Background="{{card}}" CornerRadius="0,0,6,6" Padding="16,10,16,12">
+             <StackPanel>
+              <TextBlock x:Name="LayerText" TextWrapping="Wrap" Margin="0,0,0,6"/>
+              <Grid>
+                <Canvas x:Name="PauseMarks" Height="20"/>
+                <Slider x:Name="Layer" Minimum="1" SmallChange="1" LargeChange="1" AutomationProperties.Name="Layer"
+                        AutomationProperties.HelpText="Look inside: shows the print up to this layer. The marks are pauses"/>
+              </Grid>
+             </StackPanel>
+            </Border>
+            <Grid ClipToBounds="True">
+              <app:ModelView x:Name="Model" AutomationProperties.Name="3D preview"/>
+              <TextBlock x:Name="SolidNote" Foreground="{{window}}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                         TextWrapping="Wrap" IsHitTestVisible="False"/>
+            </Grid>
+          </DockPanel>
+        </Grid>
+       </DockPanel>
+      </Border>
+      </Grid>
+    </DockPanel>
+
+    <!-- a question or a warning, over the page -->
+    <Grid x:Name="Box" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Background="{{window}}" Opacity="0.75"/>
+      <Border Style="{StaticResource Card}" Margin="20" Padding="20,16,20,20" Width="460" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel>
+          <TextBlock x:Name="BoxTitle" Style="{StaticResource Heading}"/>
+          <TextBlock x:Name="BoxText" TextWrapping="Wrap" Margin="0,10,0,16"/>
+          <StackPanel x:Name="BoxButtons" Orientation="Horizontal" HorizontalAlignment="Right"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

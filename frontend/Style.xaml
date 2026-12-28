@@ -1,0 +1,342 @@
+<!-- The look that the setup page and the app share. build.py puts this into
+     the resources of Setup.xaml and App.xaml. -->
+    <SolidColorBrush x:Key="Text" Color="{{text}}"/>
+    <SolidColorBrush x:Key="Muted" Color="{{muted}}"/>
+    <SolidColorBrush x:Key="Disabled" Color="{{disabled}}"/>
+    <SolidColorBrush x:Key="Border" Color="{{border}}"/>
+    <SolidColorBrush x:Key="Link" Color="{{link}}"/>
+    <SolidColorBrush x:Key="Ok" Color="{{ok}}"/>
+    <SolidColorBrush x:Key="Warn" Color="{{warn}}"/>
+    <SolidColorBrush x:Key="Bad" Color="{{bad}}"/>
+
+    <Style TargetType="ToolTip">
+      <Setter Property="Background" Value="{{input}}"/>
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="BorderBrush" Value="{{input_border}}"/>
+      <Setter Property="Padding" Value="9,6"/>
+      <Setter Property="ContentTemplate">
+        <Setter.Value>
+          <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="320"/></DataTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Button" TargetType="Button">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="Background" Value="{{input}}"/>
+      <Setter Property="BorderBrush" Value="{{input_border}}"/>
+      <Setter Property="Padding" Value="14,7"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" CornerRadius="5" BorderThickness="1" Padding="{TemplateBinding Padding}"
+                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{{link}}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="B" Property="Background" Value="{{card}}"/>
+                <Setter TargetName="B" Property="BorderBrush" Value="{{border}}"/>
+                <Setter Property="Foreground" Value="{{disabled}}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{{hover}}"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Button}">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Background" Value="{{accent}}"/>
+      <Setter Property="BorderBrush" Value="{{accent_hover}}"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{{accent_hover}}"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <SolidColorBrush x:Key="Accent" Color="{{accent}}"/>
+    <SolidColorBrush x:Key="Bar" Color="{{bar}}"/>
+    <SolidColorBrush x:Key="Canvas" Color="{{canvas}}"/>
+    <Geometry x:Key="UndoIcon">M8.5,4.5 L4,9 8.5,13.5 M4,9 H14.5 A5.25,5.25 0 0 1 14.5,19.5 H9</Geometry>
+    <Geometry x:Key="RedoIcon">M15.5,4.5 L20,9 15.5,13.5 M20,9 H9.5 A5.25,5.25 0 0 0 9.5,19.5 H15</Geometry>
+    <Geometry x:Key="WandIcon">M3.6,18.2 L12.9,8.9 15.1,11.1 5.8,20.4 A1.56,1.56 0 0 1 3.6,18.2 Z M10.8,11 L13,13.2 M16.2,2.8 V6.2 M14.5,4.5 H17.9 M20.3,8.4 V11.2 M18.9,9.8 H21.7 M9.3,3.6 V5.6 M8.3,4.6 H10.3</Geometry>
+    <Geometry x:Key="EraserIcon">M8.2,19.5 L3.8,15.1 A1.8,1.8 0 0 1 3.8,12.6 L12.3,4.1 A1.8,1.8 0 0 1 14.8,4.1 L19.3,8.6 A1.8,1.8 0 0 1 19.3,11.1 L10.9,19.5 Z M8.2,8.2 L15.2,15.2 M6,19.5 H14</Geometry>
+
+    <!-- a button that stays down: IsChecked. Not blue: only the next step is -->
+    <Style x:Key="Toggle" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="B" CornerRadius="5" BorderThickness="1" Padding="14,7" Background="{{input}}" BorderBrush="{{input_border}}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{{hover}}"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{{link}}"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="B" Property="Background" Value="{{input_border}}"/>
+                <Setter TargetName="B" Property="BorderBrush" Value="{{text}}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="B" Property="Background" Value="{{card}}"/>
+                <Setter TargetName="B" Property="BorderBrush" Value="{{border}}"/>
+                <Setter Property="Foreground" Value="{{disabled}}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- the title of a step: a click opens and closes it (IsChecked = open) -->
+    <Style x:Key="StepHeader" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="B" Background="Transparent" CornerRadius="5" Padding="4,5" Margin="-4,-5">
+              <DockPanel>
+                <Path x:Name="Arrow" DockPanel.Dock="Left" Data="M0,0 L4,4 8,0" Stroke="{{muted}}" StrokeThickness="1.5"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="10" Height="6" VerticalAlignment="Center"
+                      Margin="0,1,8,0" RenderTransformOrigin="0.5,0.5"/>
+                <ContentPresenter/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="False">
+                <Setter TargetName="Arrow" Property="RenderTransform">
+                  <Setter.Value><RotateTransform Angle="-90"/></Setter.Value>
+                </Setter>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{{hover}}"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="Background" Value="{{hover}}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- a small button without a frame, in the palette rows -->
+    <Style x:Key="Flat" TargetType="Button" BasedOn="{StaticResource Button}">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Padding" Value="7,3"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" BorderThickness="1"
+                      Background="{{input}}" BorderBrush="{{input_border}}">
+                <Path x:Name="Mark" Data="M3.5,8.2 L6.5,11 12,5" Stroke="White" StrokeThickness="1.6"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
+              </Border>
+              <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Box" Property="Background" Value="{{accent}}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{{accent_hover}}"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{{link}}"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{{link}}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Box" Property="Background" Value="{{input_border}}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{{border}}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ProgressBar">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Border x:Name="PART_Track" Background="{{window}}" BorderBrush="{{border}}" BorderThickness="1" CornerRadius="4">
+              <Border x:Name="PART_Indicator" Background="{{accent_hover}}" CornerRadius="3" HorizontalAlignment="Left"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/>
+      <Setter Property="MinWidth" Value="10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border Margin="1,0" CornerRadius="4" Background="{{input_border}}"/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="{{card}}"/>
+      <Setter Property="BorderBrush" Value="{{border}}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Padding" Value="14,11,14,14"/>
+      <Setter Property="Margin" Value="0,0,0,{{gap}}"/>
+    </Style>
+    <Style x:Key="Heading" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="{{heading_size}}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="Note" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{{muted}}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Badge" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{{muted}}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="DockPanel.Dock" Value="Right"/>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="B" Background="Transparent" CornerRadius="4" Padding="8,5" Margin="2,1">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="B" Property="Background" Value="{{accent}}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="{{text}}"/>
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <Border x:Name="B" IsHitTestVisible="False" CornerRadius="5" BorderThickness="1" Background="{{input}}" BorderBrush="{{input_border}}">
+                <DockPanel Margin="9,0">
+                  <Path x:Name="Arrow" DockPanel.Dock="Right" Data="M0,0 L4,4 8,0" Stroke="{{muted}}" StrokeThickness="1.5"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" Margin="8,1,0,0"/>
+                  <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                </DockPanel>
+              </Border>
+              <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Placement="Bottom" VerticalOffset="3">
+                <Border Background="{{input}}" BorderBrush="{{input_border}}" BorderThickness="1" CornerRadius="5" Padding="1"
+                        MinWidth="{TemplateBinding ActualWidth}" MaxHeight="320">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{{disabled}}"/></Trigger>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{{accent_hover}}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="B" Property="Background" Value="{{card}}"/>
+                <Setter TargetName="B" Property="BorderBrush" Value="{{border}}"/>
+                <Setter TargetName="Arrow" Property="Stroke" Value="{{disabled}}"/>
+                <Setter Property="Foreground" Value="{{disabled}}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Slider">
+      <Setter Property="Height" Value="20"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="IsMoveToPointEnabled" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Slider">
+            <Grid Background="Transparent">
+              <Border Height="4" CornerRadius="2" Background="{{input_border}}"/>
+              <Track x:Name="PART_Track">
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                    <RepeatButton.Template>
+                      <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"><Border x:Name="Done" Height="4" CornerRadius="2" Background="{{accent}}"/></Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Done" Property="Background" Value="{{input_border}}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </RepeatButton.Template>
+                  </RepeatButton>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                  <Thumb>
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Ellipse x:Name="Dot" Width="14" Height="14" Fill="{{text}}"/>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Dot" Property="Fill" Value="{{disabled}}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton Command="Slider.IncreaseLarge" Opacity="0" Focusable="False"/>
+                </Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- one row: a label, its control on the right and the unit (Tag) -->
+    <Style TargetType="HeaderedContentControl">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Margin" Value="0,8,0,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="HeaderedContentControl">
+            <DockPanel>
+              <TextBlock x:Name="Unit" DockPanel.Dock="Right" Text="{TemplateBinding Tag}" Width="30" Padding="8,0,0,0"
+                         Foreground="{{muted}}" VerticalAlignment="Center"/>
+              <ContentPresenter DockPanel.Dock="Right"/>
+              <TextBlock Text="{TemplateBinding Header}" VerticalAlignment="Center"/>
+            </DockPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="{x:Null}"><Setter TargetName="Unit" Property="Visibility" Value="Collapsed"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>

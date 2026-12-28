@@ -9,31 +9,36 @@ wheels/
 # Virtual environments
 .venv
 
-# Run artifacts (see AGENTS.md directory layout)
+# Run artifacts
 logs/
 output/
 # 3MF projects saved to the project root by Generate and Save
 /*.3mf
 *.3mf.tmp
 
-# Reference templates: only the default template project is tracked
-ref/*
-!ref/Snapmaker U1.3mf
+# Template projects: only the default template project is tracked
+/template/*
+!/template/Snapmaker U1.3mf
 
-# Sample inputs and debug scripts (scratch, see AGENTS.md directory layout)
+# AI models downloaded when run from source
+/models/
+
+# Temporary files: scripts, screenshots, test installs (see CLAUDE.md)
+/temp/
+
+# Sample inputs and debug scripts (scratch)
 test/
 
 # Local GUI launcher
 run_gui.bat
 
-# Built executables + distribution folder (see bin/)
+# The built setup exe
 bin/
 
 # Claude Code local settings and state
 .claude/
 
 # Images and 3MF files saved or dropped in the project root (not source)
-/*.3mf
 /*.jpg
 /*.jpeg
 /*.png
@@ -43,8 +48,6 @@ bin/
 /*.tif
 /*.tiff
 
-# Local build script (not part of the published repo)
-build.ps1
-
-# Test suite (local only, not published)
-tests/
+# Markdown notes in the project root (except the README)
+/*.md
+!/README.md

@@ -1,0 +1,57 @@
+# Licences of everything the setup exe downloads, shown on its setup page.
+#
+# [packages] must name every Python package in uv.lock that is installed for
+# users: build.py stops if one is missing. Each entry lists
+# [licence, link] pairs; {v} in a link becomes the locked version.
+# After changing dependencies, check the links with:
+#     uv run python frontend/build.py --check-links
+
+[components]
+uv = [
+    ["MIT", "https://github.com/astral-sh/uv/blob/{v}/LICENSE-MIT"],
+    ["Apache-2.0", "https://github.com/astral-sh/uv/blob/{v}/LICENSE-APACHE"],
+]
+python = [
+    ["PSF-2.0 and bundled software", "https://docs.python.org/3.12/license.html"],
+    ["Python build (python-build-standalone)", "https://github.com/astral-sh/python-build-standalone/blob/main/LICENSE"],
+]
+
+[models]
+birefnet-general-lite-fp16 = [
+    ["MIT", "https://github.com/ZhengPeng7/BiRefNet/blob/main/LICENSE"],
+    ["Half-precision version (onnx-community)", "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX"],
+]
+"sam2.1-small-fp16" = [
+    ["Apache-2.0", "https://github.com/facebookresearch/sam2/blob/main/LICENSE"],
+    ["ONNX version (onnx-community)", "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX"],
+]
+
+[packages]
+cloudpickle = [["BSD-3-Clause", "https://github.com/cloudpipe/cloudpickle/blob/v{v}/LICENSE"]]
+flatbuffers = [["Apache-2.0", "https://github.com/google/flatbuffers/blob/v{v}/LICENSE"]]
+imageio = [["BSD-2-Clause", "https://github.com/imageio/imageio/blob/v{v}/LICENSE"]]
+joblib = [["BSD-3-Clause", "https://github.com/joblib/joblib/blob/{v}/LICENSE.txt"]]
+lazy-loader = [["BSD-3-Clause", "https://github.com/scientific-python/lazy-loader/blob/v{v}/LICENSE.md"]]
+mpmath = [["BSD-3-Clause", "https://github.com/mpmath/mpmath/blob/{v}/LICENSE"]]
+narwhals = [["MIT", "https://github.com/narwhals-dev/narwhals/blob/v{v}/LICENSE.md"]]
+networkx = [["BSD-3-Clause", "https://github.com/networkx/networkx/blob/networkx-{v}/LICENSE.txt"]]
+numpy = [["BSD-3-Clause", "https://github.com/numpy/numpy/blob/v{v}/LICENSE.txt"]]
+onnxruntime-directml = [
+    ["MIT", "https://github.com/microsoft/onnxruntime/blob/v{v}/LICENSE"],
+    ["Bundled software", "https://github.com/microsoft/onnxruntime/blob/v{v}/ThirdPartyNotices.txt"],
+    ["DirectML (Microsoft)", "https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License"],
+]
+packaging = [["Apache-2.0 or BSD-2-Clause", "https://github.com/pypa/packaging/blob/{v}/LICENSE"]]
+pillow = [["MIT-CMU", "https://github.com/python-pillow/Pillow/blob/{v}/LICENSE"]]
+protobuf = [["BSD-3-Clause", "https://github.com/protocolbuffers/protobuf/blob/main/LICENSE"]]
+scikit-image = [["BSD-3-Clause", "https://github.com/scikit-image/scikit-image/blob/v{v}/LICENSE.txt"]]
+scikit-learn = [["BSD-3-Clause", "https://github.com/scikit-learn/scikit-learn/blob/{v}/COPYING"]]
+scipy = [["BSD-3-Clause", "https://github.com/scipy/scipy/blob/v{v}/LICENSE.txt"]]
+shapely = [
+    ["BSD-3-Clause", "https://github.com/shapely/shapely/blob/{v}/LICENSE.txt"],
+    ["LGPL-2.1 (GEOS)", "https://github.com/libgeos/geos/blob/main/COPYING"],
+]
+sympy = [["BSD-3-Clause", "https://github.com/sympy/sympy/blob/{v}/LICENSE"]]
+threadpoolctl = [["BSD-3-Clause", "https://github.com/joblib/threadpoolctl/blob/{v}/LICENSE"]]
+tifffile = [["BSD-3-Clause", "https://github.com/cgohlke/tifffile/blob/v{v}/LICENSE"]]
+trimesh = [["MIT", "https://github.com/mikedh/trimesh/blob/{v}/LICENSE.md"]]

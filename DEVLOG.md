@@ -7,8 +7,8 @@ work on the code in `CLAUDE.md`.
 - `[ ]`: not yet tested. `[x]`: covered by a test in `tests/` that passes, or
   tested by hand where it says so.
 - First written on 2026-12-31 from the code, the tests, the README and the git
-  history of version 1.0.0. The user gave the reasons of R-2 and R-4. The other
-  reasons of requirements, and the decisions marked *(inferred)*, are Claude's
+  history of version 1.0.0. The user gave the reasons of R-2, R-4 and R-25. The
+  other reasons of requirements, and the decisions marked *(inferred)*, are Claude's
   best reading of the code: correct them where they are wrong.
 
 ## Goal
@@ -129,8 +129,8 @@ the Snapmaker U1 that is ready to slice in Snapmaker Orca.
 - [x] **R-24** A fillet or a bevel of any size along the top and the bottom edge.
   **Why:** Sharp edges feel rough on something that is carried in a pocket.
 - [x] **R-25** An optional backing in one of the colours of the flat layer.
-  **Why:** It makes the keychain stronger, and thickness in one colour needs few
-  filament changes.
+  **Why:** Without it the picture shows mirrored on the back, where it may make no
+  sense, especially if it holds text.
 - [x] **R-26** An optional key ring tab: the hole goes anywhere, in or beside the
   picture, and the tab reaches from it to the keychain in one piece. Direction,
   width, hole, inner fillet and colour can be set.
@@ -206,7 +206,7 @@ the Snapmaker U1 that is ready to slice in Snapmaker Orca.
 | The background is removed on a copy of at most 5 megapixels; the crop takes its colours from the original | Every undo step keeps a copy |
 | Only holes under 0.1 % of the subject that the model was unsure of are filled | In real pictures the mistakes were up to 0.055 %, and real gaps beside arms from 0.13 % |
 | Matching always starts from the picture before the match | A picture that is already reduced to a few colours would lose quality each time |
-| The default detail is 15 pixels per nozzle (it was 8, then 25) | A balance: more keeps finer detail, but at 25 a square keychain of 70 mm needs 19 megapixels, far over the limit of 6; at 15 it needs 7 *(inferred)* |
+| The default detail is 15 pixels per nozzle (it was 8, then 25) | Found by trying: the user opened the files in Orca and checked the resolution there |
 
 ### The 3MF
 

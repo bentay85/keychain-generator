@@ -1,12 +1,12 @@
 """Run a command without letting it take over the computer:
 
-    uv run --no-sync python tests/limited.py [--gb 10] [--gpu] command ...
+    uv run --no-sync python tests/limited.py [--gb 20] [--gpu] command ...
 
 - The command and everything it starts share a memory cap (Windows job
   object). Past it, allocations fail; the computer is not affected.
 - Lower priority, and only one such command at a time: others wait.
 - The AI models run on the CPU, so no graphics memory is used, unless --gpu is
-  given. Then everything is stopped once graphics memory has grown by 9 GB
+  given. Then everything is stopped once graphics memory has grown by 11 GB
   (measured for the whole computer, twice a second; needs nvidia-smi).
 """
 
@@ -39,10 +39,10 @@ class Extended(ctypes.Structure):
 
 JOB_MEMORY, PRIORITY, KILL_ON_CLOSE = 0x200, 0x20, 0x2000
 BELOW_NORMAL, EXTENDED_INFO = 0x4000, 9
-GPU_GB = 9
+GPU_GB = 11  # stops a little before the limit of 12
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--gb", type=float, default=10)
+parser.add_argument("--gb", type=float, default=20)
 parser.add_argument("--gpu", action="store_true")
 parser.add_argument("command", nargs=argparse.REMAINDER)
 args = parser.parse_args()

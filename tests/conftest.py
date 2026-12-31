@@ -1,9 +1,14 @@
 import json
 import struct
 
+from pathlib import Path
+
 import numpy as np
 import pytest
+from PIL import Image
 
+from backend import models
+from backend.constants import BIREFNET_FILES, BIREFNET_FP16, SELECT_FILES, SELECT_MODEL
 from backend.paths import TEMPLATE_DIR
 
 TEMPLATE = TEMPLATE_DIR / "Snapmaker U1.3mf"
@@ -15,6 +20,45 @@ RED, GREEN, BLUE, YELLOW, PURPLE = (
     (230, 220, 40),
     (150, 40, 200),
 )
+
+
+ROOT = Path(__file__).parent.parent
+# The models that the setup exe has downloaded, else those of a checkout, which
+# are downloaded when a test first needs them: these tests are never skipped.
+MODEL_HOME = ROOT / "bin" if all(
+    (ROOT / "bin/models" / model / name).is_file()
+    for model, files in ((BIREFNET_FP16, BIREFNET_FILES), (SELECT_MODEL, SELECT_FILES))
+    for name, *_ in files
+) else ROOT
+
+# A yellow disc on white, with a house on it that has a round green door
+SAMPLE = np.array(Image.open(ROOT / "media/sample_input.png").convert("RGBA"))
+_y, _x = np.mgrid[:800, :800]
+DISC = (_x - 400) ** 2 + (_y - 400) ** 2 < 280**2
+DOOR = (_x - 400) ** 2 + (_y - 485) ** 2 < 55**2
+AT_DOOR, AT_DISC = (0.5, 0.606), (0.2, 0.5)
+
+
+def overlap(a, b) -> float:
+    """1 when two shapes are the same, 0 when they have nothing in common."""
+    return (a & b).sum() / (a | b).sum()
+
+
+@pytest.fixture(scope="module")
+def _helpers():
+    """Loaded once per file, and gone before the next file starts its own."""
+    helpers = models.Helper("remove"), models.Helper("select")
+    yield helpers
+    for helper in helpers:
+        helper.stop()
+
+
+@pytest.fixture
+def real_models(_helpers, monkeypatch):
+    """BiRefNet and SAM 2.1 themselves, each started when it is first used."""
+    monkeypatch.setenv("KEYCHAIN_GENERATOR_HOME", str(MODEL_HOME))
+    monkeypatch.setattr(models, "REMOVER", _helpers[0])
+    monkeypatch.setattr(models, "SELECTOR", _helpers[1])
 
 
 def blocks_image(colours, w=120, h=80, margin=10) -> np.ndarray:

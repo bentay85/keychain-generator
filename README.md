@@ -316,7 +316,7 @@ if a package has no license entry) and check the links with
 ## Tests
 
 ```powershell
-uv run python tests/limited.py uv run pytest
+uv run python tests/limited.py --gpu uv run pytest
 ```
 
 `tests/test_window.py` works the real window, outside the screen.

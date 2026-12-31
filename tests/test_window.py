@@ -11,13 +11,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from backend.constants import SELECT_FILES, SELECT_MODEL
 from backend.paths import TEMPLATE_DIR
 
-from conftest import BLACK, BLUE, GREEN, RED, WHITE, blocks_image
+from conftest import BLACK, BLUE, GREEN, MODEL_HOME, RED, ROOT, WHITE, blocks_image
 
-ROOT = Path(__file__).parent.parent
-MODEL = ROOT / "bin/models" / SELECT_MODEL
 
 
 @pytest.fixture(scope="session")
@@ -329,14 +326,13 @@ def test_details_that_are_too_thin_show(drive, tmp_path):
     assert (around[:, 0] > 150).any()  # a red ring on the green
 
 
-@pytest.mark.skipif(not (MODEL / SELECT_FILES[0][0]).is_file(), reason="needs the model")
 def test_magic_wand(drive, picture):
     r = drive(
         ["load", picture], ["press", "Wand"], ["dump", "armed"], ["move", 0.5, 0.5], ["dump", "over"],
         ["shot", picture + ".shot.png"], ["down", 0.5, 0.5], ["up", 0.5, 0.5], ["dump", "erased"],
         ["leave"], ["dump", "left"], ["keep", True], ["down", 0.4, 0.2], ["move", 0.5, 0.5],
         ["move", 0.63, 0.8], ["up", 0.63, 0.8], ["dump", "back"], ["press", "Wand"], ["dump", "off"],
-        home=ROOT / "bin",
+        home=MODEL_HOME,
     )
     assert "Wand" in r["armed"]["checked"] and "Magic Wand (W)" not in r["armed"]["status"]
     assert r["over"]["highlight"] and not r["left"]["highlight"]

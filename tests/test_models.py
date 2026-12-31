@@ -7,68 +7,53 @@ import sys
 import numpy as np
 import pytest
 
+from backend import modelhelper
+from backend.constants import BIREFNET_FP16
 
-def _fake_sessions(monkeypatch, loaded):
-    from types import SimpleNamespace
+from conftest import DISC, MODEL_HOME, SAMPLE, overlap
 
-    from backend import modelhelper
 
-    class Session:
-        def __init__(self, provider):
-            self.provider = provider
-            loaded.append(provider)
+@pytest.fixture
+def loaded(monkeypatch):
+    """Where the real BiRefNet was loaded, in this process."""
+    real, seen = modelhelper._session, []
 
-        def get_providers(self):
-            return [self.provider]
+    def session(path, providers):
+        seen.append(providers[0])
+        return real(path, providers)
 
-        def get_inputs(self):
-            return [SimpleNamespace(name="picture")]
+    monkeypatch.setattr(modelhelper, "MODEL_DIR", MODEL_HOME / "models")
+    monkeypatch.setattr(modelhelper, "_session", session)
+    return seen
 
-        def run(self, _outputs, inputs):
-            if self.provider != "CPUExecutionProvider" and "broken" in loaded:
-                raise RuntimeError("The GPU will not respond")
-            pixels = inputs["picture"]
-            assert pixels.shape == (1, 3, 1024, 1024) and pixels.dtype == np.float32
-            return [np.where(pixels[:, :1] > 0, 20, -20).astype(np.float32)]
 
-    monkeypatch.setattr(modelhelper, "_model_files", lambda name: [name])
-    monkeypatch.setattr(modelhelper, "_session", lambda path, providers: Session(providers[0]))
+def test_gpu_failure_falls_back_to_the_cpu(monkeypatch, loaded):
+    real = modelhelper.Remover._mask
+
+    def mask(session, picture):
+        if len(loaded) == 1:  # a failure of the graphics card can only be made up
+            raise RuntimeError("The GPU will not respond")
+        return real(session, picture)
+
     monkeypatch.delenv("KEYCHAIN_GENERATOR_CPU", raising=False)
-    return modelhelper.Remover()
+    monkeypatch.setattr(modelhelper.Remover, "_mask", staticmethod(mask))
+    got = modelhelper.Remover().remove(BIREFNET_FP16, SAMPLE)
+    assert overlap(got > 127, DISC) > 0.95
+    assert loaded == ["DmlExecutionProvider", "CPUExecutionProvider"]
 
 
-def _half_white():
-    image = np.full((20, 30, 4), 255, np.uint8)
-    image[:, :15, :3] = 0
-    return image
-
-
-def test_gpu_failure_falls_back_to_the_cpu(monkeypatch):
-    loaded = ["broken"]
-    got = _fake_sessions(monkeypatch, loaded).remove("m", _half_white())
-    assert got.shape == (20, 30) and (got[:, :13] < 3).all() and (got[:, 17:] > 252).all()
-    assert loaded == ["broken", "DmlExecutionProvider", "CPUExecutionProvider"]
-
-
-def test_a_model_loaded_ahead_is_used_once(monkeypatch, tmp_path):
-    from backend.constants import BIREFNET_FP16 as name
-
-    loaded = []
-    remover = _fake_sessions(monkeypatch, loaded)
-    from backend import modelhelper
-
-    monkeypatch.setattr(modelhelper, "MODEL_DIR", tmp_path)
-    monkeypatch.setitem(modelhelper.FILES, name, [(f"{name}.onnx", "", 0, "")])
-    remover.warm()
+def test_a_model_loaded_ahead_is_used_once(monkeypatch, tmp_path, loaded):
+    remover = modelhelper.Remover()
+    with monkeypatch.context() as empty:
+        empty.setattr(modelhelper, "MODEL_DIR", tmp_path)
+        remover.warm()
     assert not loaded  # never downloads by itself
-    (tmp_path / name).mkdir()
-    (tmp_path / name / f"{name}.onnx").touch()
+    modelhelper._model_files(BIREFNET_FP16)
     remover.warm()
     assert len(loaded) == 1
-    image = _half_white()
-    remover.remove(name, image)
+    remover.remove(BIREFNET_FP16, SAMPLE)
     assert len(loaded) == 1 and remover._ahead is None
-    remover.remove(name, image)
+    remover.remove(BIREFNET_FP16, SAMPLE)
     assert len(loaded) == 2
 
 
@@ -94,7 +79,6 @@ def test_helper_reports_errors_and_survives_a_crash():
 
 
 def test_missing_model_files_are_downloaded_and_checked(monkeypatch, tmp_path):
-    from backend import modelhelper
     from backend.constants import DEFAULT_MODEL, MODELS
 
     names = [model for _, model in MODELS]

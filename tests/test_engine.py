@@ -10,13 +10,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from backend import clickselect, export3mf, imaging
-from backend.constants import ALPHA_METHOD, FLOOD_METHOD
+from backend import export3mf, imaging
+from backend.constants import ALPHA_METHOD, BIREFNET_FP16, FLOOD_METHOD
 from backend.engine import Engine, LooseParts
 from backend.imaging import State
 from backend.settings import Settings
 
-from conftest import BLACK, BLUE, GREEN, RED, TEMPLATE, WHITE, blocks_image
+from conftest import (
+    AT_DOOR, BLACK, BLUE, DISC, DOOR, GREEN, RED, ROOT, SAMPLE, TEMPLATE, WHITE, blocks_image, overlap,
+)
 
 
 def _run(engine, job):
@@ -102,17 +104,14 @@ def test_loose_parts_are_left_to_the_user(tmp_path):
     assert out.exists() and engine.saved
 
 
-def test_brush_and_selection_use_fractions_of_the_picture(monkeypatch):
-    class Half:
-        def __init__(self, image):
-            self.shape = image.shape[:2]
+def test_the_model_removes_the_background(real_models):
+    engine = Engine()
+    assert engine.load(str(ROOT / "media/sample_input.png")) and engine.settings.method == BIREFNET_FP16
+    _run(engine, engine.remove_background())
+    assert engine.state.method == BIREFNET_FP16 and overlap(engine.state.image[..., 3] > 0, DISC) > 0.95
 
-        def select(self, point=None, box=None):
-            found = np.zeros(self.shape, bool)
-            found[:, : self.shape[1] // 2] = True
-            return found
 
-    monkeypatch.setattr(clickselect, "ClickSelector", Half)
+def test_brush_uses_fractions_of_the_picture():
     engine = Engine()
     image = np.full((80, 120, 4), 255, np.uint8)
     engine.start(State(image=image))
@@ -124,11 +123,16 @@ def test_brush_and_selection_use_fractions_of_the_picture(monkeypatch):
     assert not engine.painting and len(engine.history.states) == 2
     assert engine.state.image[40, 80, 3] == 0 and engine.state.image[20, 80, 3] == 255
     assert (image[..., 3] == 255).all()  # the loaded picture is untouched
+
+
+def test_selection_uses_fractions_of_the_picture(real_models):
+    engine = Engine()
+    engine.start(State(image=SAMPLE))
     assert not engine.can_select
     _run(engine, engine.read_for_selection())
     assert engine.can_select
-    engine.select(False, point=(0.2, 0.2))
-    assert (engine.state.image[:, :60, 3] == 0).all()
+    engine.select(False, point=AT_DOOR)
+    assert overlap(engine.state.image[..., 3] == 0, DOOR) > 0.9
     engine.rotate(1)
     assert not engine.can_select  # another picture: it has to be read again
 

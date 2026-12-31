@@ -17,7 +17,7 @@
 [Your own printer](#your-own-printer-template) ·
 [Run from source](#option-2-run-from-source)
 
-<img src="media/06_3d_preview.png" width="900" alt="The app: the finished keychain in 3D, with the steps beside it">
+https://github.com/user-attachments/assets/2adfb677-9667-457f-8ca9-61c77277abaf
 
 </div>
 

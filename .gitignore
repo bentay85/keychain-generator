@@ -48,6 +48,3 @@ bin/
 /*.tif
 /*.tiff
 
-# Markdown notes in the project root (except the README)
-/*.md
-!/README.md

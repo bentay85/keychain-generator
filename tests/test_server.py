@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import queue
 import struct
 import subprocess
@@ -145,6 +146,14 @@ def test_detail_warns_when_a_fixed_size_stretches_the_picture():
     assert "stretch" in win.s["size_warning"]
     assert "stretch" not in win.change(width_mm=60.0).s["size_warning"]
     assert "print bed (270 \u00d7 270 mm)" in win.change(width_mm=280.0).s["size_warning"]
+
+
+def test_the_tab_counts_for_the_size_of_the_bed():
+    win = Client(_matched()).change(tab=False, width_auto=False, width_mm=265.0)
+    assert "print bed" not in win.s["size_warning"]
+    win.change(tab=True, tab_pos=(1.03, 0.5))  # beside the picture
+    assert "print bed (270 \u00d7 270 mm)" in win.s["size_warning"]
+    assert "print bed" not in win.change(width_mm=200.0).s["size_warning"]
 
 
 def test_a_wrong_command_is_reported_and_the_server_goes_on():
@@ -506,7 +515,7 @@ def test_the_real_program_answers_and_ends_with_its_window(tmp_path):
     Image.fromarray(blocks_image([RED, GREEN], 64, 48)).save(path)
     process = subprocess.Popen(
         [sys.executable, "-m", "backend"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        env={**__import__("os").environ, "KEYCHAIN_GENERATOR_HOME": str(tmp_path)},
+        env={**os.environ, "KEYCHAIN_GENERATOR_HOME": str(tmp_path)},
     )
     frames: queue.Queue = queue.Queue()
 
@@ -527,6 +536,20 @@ def test_the_real_program_answers_and_ends_with_its_window(tmp_path):
     assert kinds["state"][0]["n"] == 7 and kinds["picture"][0]["w"] == 64
     process.stdin.close()
     assert process.wait(30) == 0
+
+
+def test_log_writes_a_detailed_log_and_the_models_start_ahead(tmp_path):
+    for option, count in ((), 0), (("--log",), 1):
+        subprocess.run(
+            [sys.executable, "-m", "backend", *option], stdin=subprocess.DEVNULL, capture_output=True,
+            env={**os.environ, "KEYCHAIN_GENERATOR_HOME": str(tmp_path)}, timeout=60, check=True,
+        )
+        logs = list(tmp_path.glob("logs/run_*.log"))
+        assert len(logs) == count
+    text = logs[0].read_text(encoding="utf-8")
+    assert "Keychain Generator starting" in text and "Keychain Generator ended" in text
+    for role in ("remove", "select"):  # without any command from the window
+        assert f"{role} helper started" in text
 
 
 # ---------- colours and edges ----------
